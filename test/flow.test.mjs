@@ -117,6 +117,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(ask, /A1: split\(1000, 3\)/);
   assert.match(ask, /a warning log in split\(\)/);
   assert.match(ask, /diff --git a\/src\/split\.mjs/);
+  assert.match(ask, /Check dependencies at boundaries, both ways/);
   assert.match(gd(dir, ['review', 'run']), /F1 \[medium\]/);
   const triage = path.join(path.dirname(askFile), 'triage.md');
   fs.writeFileSync(triage, 'F1 reject: callers never pass 0\n');
