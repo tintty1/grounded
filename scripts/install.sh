@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Link the skills into Claude Code and the gd CLI onto PATH. Only symlinks; never overwrites a real file.
+# Link the skills into Claude Code and the grd CLI onto PATH. Only symlinks; never overwrites a real file.
 #   scripts/install.sh [--dry-run] [--uninstall] [--skills-dir DIR] [--bin-dir DIR]
 set -euo pipefail
 
@@ -47,8 +47,8 @@ for skill in "$REPO"/skills/*/; do
   if [[ $UNINSTALL -eq 1 ]]; then unlink_ours "${skill%/}" "$SKILLS_DIR/$name"; else link "${skill%/}" "$SKILLS_DIR/$name"; fi
 done
 
-if [[ $UNINSTALL -eq 1 ]]; then unlink_ours "$REPO/bin/gd.mjs" "$BIN_DIR/gd"; else link "$REPO/bin/gd.mjs" "$BIN_DIR/gd"; fi
+if [[ $UNINSTALL -eq 1 ]]; then unlink_ours "$REPO/bin/grd.mjs" "$BIN_DIR/grd"; else link "$REPO/bin/grd.mjs" "$BIN_DIR/grd"; fi
 
 if [[ $UNINSTALL -eq 0 && ":$PATH:" != *":$BIN_DIR:"* ]]; then
-  echo "note: $BIN_DIR is not on PATH; add it to use gd"
+  echo "note: $BIN_DIR is not on PATH; add it to use grd"
 fi

@@ -1,10 +1,10 @@
 {
   "name": "grounded",
   "version": "0.1.0",
-  "description": "Plan, investigate, prove and independently review a feature in small PRs. Skills for coding agents plus the gd CLI.",
+  "description": "Plan, investigate, prove and independently review a feature in small PRs. Skills for coding agents plus the grd CLI.",
   "type": "module",
   "bin": {
-    "gd": "bin/gd.mjs"
+    "grd": "bin/grd.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"

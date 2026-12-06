@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// gd: the command line half of the grounded workflow. Skills decide; gd measures, records and refuses.
+// grd: the command line half of the grounded workflow. Skills decide; grd measures, records and refuses.
 import fs from 'node:fs';
 import path from 'node:path';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
@@ -16,53 +16,53 @@ import {
   parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, toRepoPath, writeState,
 } from '../lib/util.mjs';
 
-const HELP = `gd: plan, investigate, prove and review a feature in small PRs
+const HELP = `grd: plan, investigate, prove and review a feature in small PRs
 
 Feature
-  gd init <slug> [--title "..."]      start a feature (or switch to it) and write the plan template
-  gd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
-  gd plan path                         print the plan file path
-  gd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master
-  gd status                            where the feature and the PR stand, and the next step
+  grd init <slug> [--title "..."]      start a feature (or switch to it) and write the plan template
+  grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
+  grd plan path                         print the plan file path
+  grd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master
+  grd status                            where the feature and the PR stand, and the next step
 
 Understanding
-  gd investigate open "<question>" [--timebox 30]
-  gd investigate check <In>            is the card filled in (decision, options, experiment, prediction)
-  gd investigate close <In> --answer "..." --changed yes|no [--decision "..."]
-  gd investigate drop <In> --why "..."  stop early: no answer would change the choice
-  gd investigate list
-  gd cochange <file> [--top 15]        files that change in the same commits
-  gd blast                             changed files vs the PR's planned files, and untouched partners
-  gd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>
+  grd investigate open "<question>" [--timebox 30]
+  grd investigate check <In>            is the card filled in (decision, options, experiment, prediction)
+  grd investigate close <In> --answer "..." --changed yes|no [--decision "..."]
+  grd investigate drop <In> --why "..."  stop early: no answer would change the choice
+  grd investigate list
+  grd cochange <file> [--top 15]        files that change in the same commits
+  grd blast                             changed files vs the PR's planned files, and untouched partners
+  grd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>
 
 Decisions
-  gd decide add "<decision>" --why "..." --confidence measured|inferred|guess --reverse cheap|costly [--tripwire "..."]
-  gd decide result <Dn> right|wrong ["note"]
-  gd decide list [--due]
+  grd decide add "<decision>" --why "..." --confidence measured|inferred|guess --reverse cheap|costly [--tripwire "..."]
+  grd decide result <Dn> right|wrong ["note"]
+  grd decide list [--due]
 
 Proof
-  gd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
-  gd redfirst --expect "<msg>" [--tests a,b] -- <test command>
+  grd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
+  grd redfirst --expect "<msg>" [--tests a,b] -- <test command>
                                        new tests fail on the base with <msg>, pass on HEAD
 
 Review
-  gd review prompt [--plan]            write the reviewer's prompt for the next round
-  gd review run [--plan]               pipe it to review.command and save findings.md
-  gd review status [--plan]            rounds, untriaged findings, done or not
+  grd review prompt [--plan]            write the reviewer's prompt for the next round
+  grd review run [--plan]               pipe it to review.command and save findings.md
+  grd review status [--plan]            rounds, untriaged findings, done or not
 
 Screens (only for a PR with a UI: line in the plan, or when you ask)
-  gd browsers                          install Playwright and Chromium once, into the grounded folder
-  gd shots [paths...] [--steps f.json] [--base-url u] [--sizes 375x812,...] [--name x | --final]
+  grd browsers                          install Playwright and Chromium once, into the grounded folder
+  grd shots [paths...] [--steps f.json] [--base-url u] [--sizes 375x812,...] [--name x | --final]
                                        screenshots at several sizes, measured checks, contact sheet
-  gd polish prompt [--base-url u]      shoot the PR's screens and write the judge prompt for the next pass
-  gd polish run                        pipe it to polish.command and save findings.md
-  gd polish status
+  grd polish prompt [--base-url u]      shoot the PR's screens and write the judge prompt for the next pass
+  grd polish run                        pipe it to polish.command and save findings.md
+  grd polish status
 
 Finish
-  gd finish                            check every gate, then write the PR body from the saved files
+  grd finish                            check every gate, then write the PR body from the saved files
 
 Settings
-  gd config get | gd config set <key> <value>
+  grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
     review.rounds    default 3
     redfirst.required  default true
@@ -107,14 +107,14 @@ async function main(argv) {
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return print(HELP);
   const root = repoRoot();
   const handler = COMMANDS[cmd];
-  if (!handler) fail(`unknown command ${cmd}: run gd help`);
+  if (!handler) fail(`unknown command ${cmd}: run grd help`);
   return await handler(root, rest);
 }
 
 const sub = (name, table) => async (root, argv) => {
   const [s, ...rest] = argv;
   const h = table[s];
-  if (!h) fail(`gd ${name} ${Object.keys(table).join('|')}`);
+  if (!h) fail(`grd ${name} ${Object.keys(table).join('|')}`);
   return await h(root, rest);
 };
 
@@ -153,7 +153,7 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const plan = readPlan(dir);
       const errors = checkPlan(plan);
-      if (errors.length) fail(`fix the plan first (gd plan check):\n  ${errors.join('\n  ')}`);
+      if (errors.length) fail(`fix the plan first (grd plan check):\n  ${errors.join('\n  ')}`);
       const pr = prFromPlan(plan, a._[0]);
       const base = a.flags.base || defaultBaseRef(root);
       git(root, ['rev-parse', '--verify', base]);
@@ -171,14 +171,14 @@ const COMMANDS = {
     print(`feature ${slug}: ${plan.title}`);
     if (planErrors.length) {
       print(`plan: ${planErrors.length} problem(s), first: ${planErrors[0]}`);
-      return print('next: finish the plan, then `gd plan check`');
+      return print('next: finish the plan, then `grd plan check`');
     }
     const open = listInvestigations(dir).filter((i) => !i.closed);
     for (const i of open) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
     const decisions = readDecisions(dir);
     const guesses = decisions.filter((d) => d.confidence === 'guess');
     if (decisions.length) print(`decisions ${decisions.length}, guesses ${guesses.length}, due a grade ${dueGuesses(decisions, config.guessReviewDays).length}`);
-    if (!state.pr) return print(`next: \`gd pr start ${plan.prs[0].id}\``);
+    if (!state.pr) return print(`next: \`grd pr start ${plan.prs[0].id}\``);
     const { pr, asks } = prContext(root, dir);
     const proven = asks.filter((a) => {
       const r = readEvidence(dir, a.id);
@@ -188,7 +188,7 @@ const COMMANDS = {
     const review = reviewState(root, dir, pr.id, config.review.rounds);
     print(`review: ${review.rounds.length} round(s), ${review.done ? 'done' : review.blocker}`);
     const ev = evaluate(root, dir);
-    print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `gd finish`');
+    print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `grd finish`');
   },
 
   investigate: sub('investigate', {
@@ -222,7 +222,7 @@ const COMMANDS = {
 
   cochange(root, argv) {
     const a = parseArgs(argv);
-    if (!a._[0]) fail('gd cochange <file>');
+    if (!a._[0]) fail('grd cochange <file>');
     const r = cochange(root, toRepoPath(root, a._[0]));
     print(`${r.file}: ${r.commits} commits${r.skipped ? ` (${r.skipped} large commits skipped)` : ''}`);
     for (const p of r.partners.slice(0, Number(a.flags.top || 15))) print(`${String(p.together).padStart(4)}  ${Math.round(p.ratio * 100).toString().padStart(3)}%  ${p.file}`);
@@ -240,7 +240,7 @@ const COMMANDS = {
 
   knockout(root, argv) {
     const a = parseArgs(argv);
-    if (!a._[0] || !a.rest?.length) fail('gd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>');
+    if (!a._[0] || !a.rest?.length) fail('grd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>');
     const { dir } = currentFeature(root);
     const sep = a._[0].lastIndexOf(':');
     const target = sep > 0 ? `${toRepoPath(root, a._[0].slice(0, sep))}${a._[0].slice(sep)}` : a._[0];
@@ -282,7 +282,7 @@ const COMMANDS = {
   evidence(root, argv) {
     const a = parseArgs(argv);
     const askId = a._[0];
-    if (!askId) fail('gd evidence <An> [-- <command>]');
+    if (!askId) fail('grd evidence <An> [-- <command>]');
     const { dir } = currentFeature(root);
     const ask = readPlan(dir).asks.find((x) => x.id === askId);
     if (!ask) fail(`${askId} is not an ask in the plan`);
@@ -298,7 +298,7 @@ const COMMANDS = {
 
   redfirst(root, argv) {
     const a = parseArgs(argv);
-    if (!a.rest?.length) fail('gd redfirst --expect "<msg>" [--tests a,b] -- <test command>');
+    if (!a.rest?.length) fail('grd redfirst --expect "<msg>" [--tests a,b] -- <test command>');
     const { dir } = currentFeature(root);
     const { pr, base } = prContext(root, dir);
     const { rec, baseOut, headOut } = runRedFirst(root, dir, {
@@ -441,7 +441,7 @@ const COMMANDS = {
     },
     set(root, argv) {
       const [key, ...value] = argv;
-      if (!key || !value.length) fail('gd config set <key> <value>');
+      if (!key || !value.length) fail('grd config set <key> <value>');
       fs.mkdirSync(gdDir(root), { recursive: true });
       ensureExcluded(root);
       print(`${key} = ${JSON.stringify(setConfig(root, key, value.join(' ')))}`);
@@ -453,7 +453,7 @@ try {
   await main(process.argv.slice(2));
 } catch (err) {
   if (err instanceof GdError) {
-    process.stderr.write(`gd: ${err.message}\n`);
+    process.stderr.write(`grd: ${err.message}\n`);
     process.exit(2);
   }
   throw err;

@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const GD = path.join(HERE, '..', 'bin', 'gd.mjs');
+const GRD = path.join(HERE, '..', 'bin', 'grd.mjs');
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT'));
 
 let hasPlaywright = true;
@@ -18,7 +18,7 @@ try {
 } catch {
   hasPlaywright = false;
 }
-const skip = hasPlaywright ? false : 'Playwright is not installed (gd browsers)';
+const skip = hasPlaywright ? false : 'Playwright is not installed (grd browsers)';
 
 const CLEAN = `<!doctype html><meta name=viewport content="width=device-width"><style>body{font:16px sans-serif;margin:24px}button{padding:12px 20px}</style><h1>Invoices</h1><p>All paid.</p><button>Export CSV</button>`;
 const BROKEN = `<!doctype html><meta name=viewport content="width=device-width"><style>body{font:16px sans-serif;margin:0}.wide{width:900px;background:#eee}.box{width:60px;height:20px;overflow:hidden;white-space:nowrap}</style>
@@ -30,7 +30,7 @@ const CHECKS = `<!doctype html><meta name=viewport content="width=device-width">
 
 let server;
 let base;
-const site = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-site-'));
+const site = fs.mkdtempSync(path.join(os.tmpdir(), 'grd-site-'));
 
 before(async () => {
   if (skip) return;
@@ -52,7 +52,7 @@ srv.listen(0, '127.0.0.1', () => console.log(srv.address().port));`;
 after(() => server?.kill());
 
 function repo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-ui-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grd-ui-'));
   const run = (cmd) => {
     const r = spawnSync(cmd, { cwd: dir, shell: true, encoding: 'utf8', env: ENV });
     if (r.status !== 0) throw new Error(`${cmd}\n${r.stdout}${r.stderr}`);
@@ -62,16 +62,16 @@ function repo() {
   return { dir, run };
 }
 
-// gd is spawned asynchronously so the fixture server in this process keeps answering.
-function gd(dir, args, { ok = true } = {}) {
+// grd is spawned asynchronously so the fixture server in this process keeps answering.
+function grd(dir, args, { ok = true } = {}) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [GD, ...args], { cwd: dir, env: ENV });
+    const p = spawn(process.execPath, [GRD, ...args], { cwd: dir, env: ENV });
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (out += d));
     p.on('close', (code) => {
-      if (ok) assert.equal(code, 0, `gd ${args.join(' ')}\n${out}`);
-      else assert.notEqual(code, 0, `gd ${args.join(' ')} should fail\n${out}`);
+      if (ok) assert.equal(code, 0, `grd ${args.join(' ')}\n${out}`);
+      else assert.notEqual(code, 0, `grd ${args.join(' ')} should fail\n${out}`);
       resolve(out);
     });
   });
@@ -81,10 +81,10 @@ test('shots measure planted defects and stay quiet on a clean page', { skip }, a
   const { dir, run } = repo();
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   run('git add -A && git commit -qm base');
-  await gd(dir, ['init', 'ui']);
-  const clean = await gd(dir, ['shots', '/clean.html', '--base-url', base, '--sizes', '375x700,1280x800', '--name', 'clean']);
+  await grd(dir, ['init', 'ui']);
+  const clean = await grd(dir, ['shots', '/clean.html', '--base-url', base, '--sizes', '375x700,1280x800', '--name', 'clean']);
   assert.match(clean, /2 screens, 0 errors, 0 warnings/);
-  const broken = await gd(dir, ['shots', '/broken.html', '--base-url', base, '--sizes', '375x700', '--name', 'broken'], { ok: false });
+  const broken = await grd(dir, ['shots', '/broken.html', '--base-url', base, '--sizes', '375x700', '--name', 'broken'], { ok: false });
   assert.match(broken, /horizontal scroll/);
   assert.match(broken, /broken image/);
   assert.match(broken, /console error: boom/);
@@ -98,73 +98,73 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   const { dir, run } = repo();
   fs.writeFileSync(path.join(dir, 'page.txt'), 'v1\n');
   run('git add -A && git commit -qm base && git checkout -qb pr1');
-  await gd(dir, ['init', 'export']);
-  const plan = (await gd(dir, ['plan', 'path'])).trim();
+  await grd(dir, ['init', 'export']);
+  const plan = (await grd(dir, ['plan', 'path'])).trim();
   fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
-  await gd(dir, ['config', 'set', 'redfirst.required', 'false']);
-  await gd(dir, ['config', 'set', 'polish.passes', '1']);
-  await gd(dir, ['config', 'set', 'ui.baseUrl', base]);
-  await gd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
-  await gd(dir, ['pr', 'start', 'PR1']);
+  await grd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  await grd(dir, ['config', 'set', 'polish.passes', '1']);
+  await grd(dir, ['config', 'set', 'ui.baseUrl', base]);
+  await grd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
+  await grd(dir, ['pr', 'start', 'PR1']);
   fs.writeFileSync(path.join(dir, 'page.txt'), 'v2\n');
   run('git commit -qam v2');
-  await gd(dir, ['evidence', 'A1']);
+  await grd(dir, ['evidence', 'A1']);
 
-  const reply = path.join(os.tmpdir(), `gd-reply-${path.basename(dir)}.txt`);
+  const reply = path.join(os.tmpdir(), `grd-reply-${path.basename(dir)}.txt`);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
-  await gd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
-  await gd(dir, ['review', 'prompt']);
-  await gd(dir, ['review', 'run']);
+  await grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
+  await grd(dir, ['review', 'prompt']);
+  await grd(dir, ['review', 'run']);
 
-  assert.match(await gd(dir, ['finish'], { ok: false }), /polish: 0 of 1 passes[\s\S]*no final screens/);
+  assert.match(await grd(dir, ['finish'], { ok: false }), /polish: 0 of 1 passes[\s\S]*no final screens/);
 
   fs.writeFileSync(reply, '### F1 [medium] the export button sits far from the table\nclean @ 1280\nMove it next to the heading.\n');
-  await gd(dir, ['config', 'set', 'polish.command', `cat > /dev/null; cat ${reply}`]);
-  const prompt = await gd(dir, ['polish', 'prompt']);
+  await grd(dir, ['config', 'set', 'polish.command', `cat > /dev/null; cat ${reply}`]);
+  const prompt = await grd(dir, ['polish', 'prompt']);
   const ask = fs.readFileSync(prompt.match(/pass 1 of 1: (\S+)/)[1], 'utf8');
   assert.match(ask, /STRUCTURE/);
   assert.match(ask, /contact-sheet\.png/);
   assert.match(ask, /clean-html@1280x800\.png/);
-  await gd(dir, ['polish', 'run']);
-  assert.match(await gd(dir, ['finish'], { ok: false }), /polish pass 1: F1 is not triaged/);
+  await grd(dir, ['polish', 'run']);
+  assert.match(await grd(dir, ['finish'], { ok: false }), /polish pass 1: F1 is not triaged/);
   fs.writeFileSync(path.join(dir, '.grounded/features/export/polish/PR1/pass-1/triage.md'), 'F1 accept: moved the button next to the heading\n');
 
-  await gd(dir, ['shots', '--final']);
+  await grd(dir, ['shots', '--final']);
   // The accepted fix has not been seen by the judge yet.
-  assert.match(await gd(dir, ['finish'], { ok: false }), /polish pass 1 accepted 1 finding/);
+  assert.match(await grd(dir, ['finish'], { ok: false }), /polish pass 1 accepted 1 finding/);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
-  await gd(dir, ['polish', 'prompt']);
-  await gd(dir, ['polish', 'run']);
+  await grd(dir, ['polish', 'prompt']);
+  await grd(dir, ['polish', 'run']);
 
   // --final cannot be narrowed to fewer pages or sizes.
-  await gd(dir, ['shots', '--final', '/clean.html'], { ok: false });
-  await gd(dir, ['shots', '--final', '--sizes', '375x700'], { ok: false });
-  await gd(dir, ['shots', '--final']);
-  const done = await gd(dir, ['finish']);
+  await grd(dir, ['shots', '--final', '/clean.html'], { ok: false });
+  await grd(dir, ['shots', '--final', '--sizes', '375x700'], { ok: false });
+  await grd(dir, ['shots', '--final']);
+  const done = await grd(dir, ['finish']);
   assert.match(done, /## Screens/);
   assert.match(done, /Errors\/warnings per pass: 0\/0 → 0\/0 → final 0\/0/);
 
   // Changing the sizes after the final run makes it no longer match.
-  await gd(dir, ['config', 'set', 'ui.sizes', '375x700']);
-  assert.match(await gd(dir, ['finish'], { ok: false }), /final screens were taken at 375x700,1280x800, but ui.sizes is 375x700/);
-  await gd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
+  await grd(dir, ['config', 'set', 'ui.sizes', '375x700']);
+  assert.match(await grd(dir, ['finish'], { ok: false }), /final screens were taken at 375x700,1280x800, but ui.sizes is 375x700/);
+  await grd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
 
   // Swapping a screenshot after it was measured is caught.
   const shot = path.join(dir, '.grounded/features/export/polish/PR1/final/clean-html@375x700.png');
   fs.appendFileSync(shot, 'x');
-  assert.match(await gd(dir, ['finish'], { ok: false }), /changed after it was measured/);
+  assert.match(await grd(dir, ['finish'], { ok: false }), /changed after it was measured/);
 });
 
 test('expected API failures warn, redirects fail, screen-reader text and labeled checkboxes pass', { skip }, async () => {
   const { dir, run } = repo();
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   run('git add -A && git commit -qm base');
-  const ok = await gd(dir, ['shots', '/checks.html', '--base-url', base, '--sizes', '375x700', '--name', 'checks']);
+  const ok = await grd(dir, ['shots', '/checks.html', '--base-url', base, '--sizes', '375x700', '--name', 'checks']);
   assert.match(ok, /1 screens, 0 errors, 1 warnings/);
   assert.match(ok, /warning checks-html@375: HTTP 401/);
-  const moved = await gd(dir, ['shots', '/billing', '--base-url', base, '--sizes', '375x700', '--name', 'billing'], { ok: false });
+  const moved = await grd(dir, ['shots', '/billing', '--base-url', base, '--sizes', '375x700', '--name', 'billing'], { ok: false });
   assert.match(moved, /redirected from \/billing to \/checks\.html/);
   const steps = path.join(dir, 'steps.json');
   fs.writeFileSync(steps, JSON.stringify([{ goto: '/checks.html' }]));
-  assert.match(await gd(dir, ['shots', '--steps', steps, '--base-url', base, '--sizes', '375x700', '--name', 'noshot', '/x'], { ok: false }), /no screenshots were taken/);
+  assert.match(await grd(dir, ['shots', '--steps', steps, '--base-url', base, '--sizes', '375x700', '--name', 'noshot', '/x'], { ok: false }), /no screenshots were taken/);
 });
