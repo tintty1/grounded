@@ -1,0 +1,161 @@
+// End to end: a toy repo goes through plan, investigation, red-first, evidence, review rounds and finish.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const GD = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'gd.mjs');
+// Nested `node --test` runs report to this runner when NODE_TEST_CONTEXT is set, so drop it.
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT'));
+
+function repo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-test-'));
+  const run = (cmd) => {
+    const r = spawnSync(cmd, { cwd: dir, shell: true, encoding: 'utf8', env: ENV });
+    if (r.status !== 0) throw new Error(`${cmd}\n${r.stdout}${r.stderr}`);
+    return r.stdout;
+  };
+  run('git init -q -b main && git config user.email t@example.com && git config user.name t && git config commit.gpgsign false');
+  return { dir, run, write: (f, s) => (fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }), fs.writeFileSync(path.join(dir, f), s)) };
+}
+
+function gd(dir, args, { ok = true } = {}) {
+  const r = spawnSync(process.execPath, [GD, ...args], { cwd: dir, encoding: 'utf8', env: ENV });
+  const out = r.stdout + r.stderr;
+  if (ok) assert.equal(r.status, 0, `gd ${args.join(' ')}\n${out}`);
+  else assert.notEqual(r.status, 0, `gd ${args.join(' ')} should fail\n${out}`);
+  return out;
+}
+
+const PLAN = `# Feature: Split a bill
+
+## Brief
+let people split a bill
+
+## Goal
+Split a bill between people so that no cent is lost. Not tips, not currencies.
+
+## Asks
+- A1: split(1000, 3) returns shares that add up to 1000
+  Proof: \`node --test\`
+
+## Riskiest unknown
+Whether callers expect integer cents. If not, the API changes.
+
+## Must not break
+The shares always add up to the total.
+
+## PRs
+- PR1: split function
+  Asks: A1
+  Files: src/split.mjs, test/
+
+## Out of scope
+Currencies.
+`;
+
+test('a PR goes from plan to PR body, and every gate refuses on the way', () => {
+  const { dir, run, write } = repo();
+  write('src/money.mjs', 'export const cents = (n) => Math.round(n * 100);\n');
+  write('src/split.mjs', 'export const split = (total, n) => Array(n).fill(Math.floor(total / n));\n');
+  run('git add -A && git commit -qm base');
+  for (let i = 0; i < 3; i++) {
+    write('src/money.mjs', `export const cents = (n) => Math.round(n * 100); // ${i}\n`);
+    write('src/split.mjs', `export const split = (total, n) => Array(n).fill(Math.floor(total / n)); // ${i}\n`);
+    run(`git commit -qam "touch both ${i}"`);
+  }
+
+  gd(dir, ['init', 'split-bill']);
+  assert.match(gd(dir, ['plan', 'check'], { ok: false }), /TODO/);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN);
+  gd(dir, ['plan', 'check']);
+  assert.match(fs.readFileSync(path.join(dir, '.git/info/exclude'), 'utf8'), /\.grounded\//);
+
+  // Co-change knows money.mjs travels with split.mjs.
+  assert.match(gd(dir, ['cochange', 'src/split.mjs']), /src\/money\.mjs/);
+
+  run('git checkout -qb split');
+  gd(dir, ['pr', 'start', 'PR1']);
+
+  // An investigation cannot close until its card is filled, and finish refuses while it is open.
+  const opened = gd(dir, ['investigate', 'open', 'Do callers pass cents or dollars?']);
+  const card = opened.match(/: (.+I1\.md)/)[1];
+  gd(dir, ['investigate', 'close', 'I1', '--answer', 'cents', '--changed', 'no'], { ok: false });
+
+  write('test/split.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { split } from '../src/split.mjs';\ntest('keeps every cent', () => assert.equal(split(1000, 3).reduce((a, b) => a + b), 1000, 'LOST_CENTS'));\n");
+  write('src/split.mjs', 'export const split = (total, n) => Array.from({ length: n }, (_, i) => Math.floor(total / n) + (i < total % n ? 1 : 0));\n');
+  run('git add -A && git commit -qm "split keeps every cent"');
+
+  assert.match(gd(dir, ['finish'], { ok: false }), /A1: no evidence[\s\S]*red-first: no run[\s\S]*I1 is still open[\s\S]*review: no round yet/);
+
+  // Red first: wrong expected message fails, the right one passes.
+  gd(dir, ['redfirst', '--expect', 'NOT_THIS', '--', 'node', '--test'], { ok: false });
+  assert.match(gd(dir, ['redfirst', '--expect', 'LOST_CENTS', '--', 'node', '--test']), /red first: ok/);
+
+  assert.match(gd(dir, ['evidence', 'A1']), /A1: exit 0/);
+
+  fs.writeFileSync(card, fs.readFileSync(card, 'utf8').replace(/TODO[^\n]*/g, 'filled'));
+  gd(dir, ['investigate', 'close', 'I1', '--answer', 'callers pass cents (grep shows 4 call sites)', '--changed', 'no']);
+
+  gd(dir, ['decide', 'add', 'Round down and give the remainder to the first people', '--why', 'nobody said who gets the extra cent', '--confidence', 'guess', '--reverse', 'costly'], { ok: false });
+  gd(dir, ['decide', 'add', 'Round down and give the remainder to the first people', '--why', 'nobody said who gets the extra cent', '--confidence', 'guess', '--reverse', 'costly', '--tripwire', 'ASSUMPTION D1 log in split()']);
+
+  // Review: round 1 has a finding, an unjustified reject is refused, round 2 is clean.
+  const reply = path.join(dir, '..', `reply-${path.basename(dir)}.txt`);
+  fs.writeFileSync(reply, '### F1 [medium] split(1, 0) divides by zero\nsrc/split.mjs:1\nGuard n > 0.\n');
+  gd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
+  const prompt = gd(dir, ['review', 'prompt']);
+  const askFile = prompt.match(/round 1: (\S+)/)[1];
+  const ask = fs.readFileSync(askFile, 'utf8');
+  assert.match(ask, /A1: split\(1000, 3\)/);
+  assert.match(ask, /ASSUMPTION D1/);
+  assert.match(ask, /diff --git a\/src\/split\.mjs/);
+  assert.match(gd(dir, ['review', 'run']), /F1 \[medium\]/);
+  const triage = path.join(path.dirname(askFile), 'triage.md');
+  fs.writeFileSync(triage, 'F1 reject: callers never pass 0\n');
+  assert.match(gd(dir, ['review', 'status']), /without `evidence:`/);
+  gd(dir, ['review', 'prompt'], { ok: false });
+  fs.writeFileSync(triage, 'F1 defer: callers never pass 0 today; add a guard with the people picker\n');
+  fs.writeFileSync(reply, 'Checked F1 deferral. NO FINDINGS is my verdict:\n\nNO FINDINGS\n');
+  assert.match(fs.readFileSync(gd(dir, ['review', 'prompt']).match(/round 2: (\S+)/)[1], 'utf8'), /Round 1: your findings/);
+  assert.match(gd(dir, ['review', 'run']), /NO FINDINGS/);
+
+  const done = gd(dir, ['finish']);
+  assert.match(done, /pass at [0-9a-f]{8}/);
+  assert.match(done, /Reviewers: the guesses come first/);
+  assert.match(done, /2 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred/);
+  assert.match(done, /failed on the base .* with "LOST_CENTS"/);
+
+  // A later code change makes the evidence stale.
+  write('src/split.mjs', fs.readFileSync(path.join(dir, 'src/split.mjs'), 'utf8') + '// later\n');
+  run('git commit -qam later');
+  assert.match(gd(dir, ['finish'], { ok: false }), /A1: stale: code changed/);
+});
+
+test('knockout names the check that notices, and says when nothing does', () => {
+  const { dir, run, write } = repo();
+  write('src/a.mjs', 'export function f(x) {\n  if (x < 0) return 0;\n  return x;\n}\n');
+  write('test/a.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { f } from '../src/a.mjs';\ntest('clamps', () => assert.equal(f(-1), 0));\n");
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'probe']);
+  assert.match(gd(dir, ['knockout', 'src/a.mjs:2', '--', 'node', '--test']), /noticed/);
+  assert.match(gd(dir, ['knockout', 'src/a.mjs:3', '--replace', '  return x;', '--', 'node', '--test']), /nothing noticed/);
+  assert.equal(spawnSync('git', ['worktree', 'list'], { cwd: dir, encoding: 'utf8' }).stdout.trim().split('\n').length, 1);
+});
+
+test('blast names files outside the plan', () => {
+  const { dir, run, write } = repo();
+  write('src/split.mjs', 'x\n');
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'split-bill']);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN);
+  run('git checkout -qb work');
+  gd(dir, ['pr', 'start', 'PR1']);
+  write('src/split.mjs', 'y\n');
+  write('src/other.mjs', 'z\n');
+  const out = gd(dir, ['blast']);
+  assert.match(out, /outside the plan:\n\s+src\/other\.mjs/);
+});

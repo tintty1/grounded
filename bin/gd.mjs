@@ -1,0 +1,330 @@
+#!/usr/bin/env node
+// gd: the command line half of the grounded workflow. Skills decide; gd measures, records and refuses.
+import fs from 'node:fs';
+import path from 'node:path';
+import { addDecision, calibration, dueGuesses, gradeDecision, readDecisions } from '../lib/decide.mjs';
+import { readEvidence, runEvidence, runKnockout, runRedFirst } from '../lib/evidence.mjs';
+import { evaluate, finish, prContext } from '../lib/finish.mjs';
+import { blast, cochange } from '../lib/insight.mjs';
+import { cardErrors, closeInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
+import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
+import { buildReviewPrompt, reviewState, runReviewer } from '../lib/review.mjs';
+import {
+  currentFeature, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
+  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, writeState,
+} from '../lib/util.mjs';
+
+const HELP = `gd: plan, investigate, prove and review a feature in small PRs
+
+Feature
+  gd init <slug> [--title "..."]      start a feature (or switch to it) and write the plan template
+  gd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
+  gd plan path                         print the plan file path
+  gd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master
+  gd status                            where the feature and the PR stand, and the next step
+
+Understanding
+  gd investigate open "<question>" [--timebox 30]
+  gd investigate check <In>            is the card filled in (decision, options, experiment, prediction)
+  gd investigate close <In> --answer "..." --changed yes|no [--decision "..."]
+  gd investigate list
+  gd cochange <file> [--top 15]        files that change in the same commits
+  gd blast                             changed files vs the PR's planned files, and untouched partners
+  gd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>
+
+Decisions
+  gd decide add "<decision>" --why "..." --confidence measured|inferred|guess --reverse cheap|costly [--tripwire "..."]
+  gd decide result <Dn> right|wrong ["note"]
+  gd decide list [--due]
+
+Proof
+  gd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
+  gd redfirst --expect "<msg>" [--tests a,b] -- <test command>
+                                       new tests fail on the base with <msg>, pass on HEAD
+
+Review
+  gd review prompt [--plan]            write the reviewer's prompt for the next round
+  gd review run [--plan]               pipe it to review.command and save findings.md
+  gd review status [--plan]            rounds, untriaged findings, done or not
+
+Finish
+  gd finish                            check every gate, then write the PR body from the saved files
+
+Settings
+  gd config get | gd config set <key> <value>
+    review.command   a command that reads a prompt on stdin and prints the review (a different model)
+    review.rounds    default 3
+    redfirst.required  default true
+`;
+
+const print = (s = '') => process.stdout.write(s + '\n');
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return print(HELP);
+  const root = repoRoot();
+  const handler = COMMANDS[cmd];
+  if (!handler) fail(`unknown command ${cmd}: run gd help`);
+  return handler(root, rest);
+}
+
+const sub = (name, table) => (root, argv) => {
+  const [s, ...rest] = argv;
+  const h = table[s];
+  if (!h) fail(`gd ${name} ${Object.keys(table).join('|')}`);
+  return h(root, rest);
+};
+
+const COMMANDS = {
+  init(root, argv) {
+    const a = parseArgs(argv);
+    const slug = a._[0];
+    if (!slug || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(slug)) fail('give a slug: lowercase words joined by hyphens, like invoice-export');
+    ensureExcluded(root);
+    const dir = path.join(gdDir(root), 'features', slug);
+    const isNew = !fs.existsSync(dir);
+    fs.mkdirSync(dir, { recursive: true });
+    if (isNew) {
+      fs.writeFileSync(planPath(dir), PLAN_TEMPLATE(a.flags.title || slug));
+      writeState(dir, { slug, created: nowIso() });
+    }
+    fs.writeFileSync(path.join(gdDir(root), 'current'), slug + '\n');
+    print(isNew ? `started ${slug}. Write the plan: ${planPath(dir)}` : `switched to ${slug}`);
+  },
+
+  plan: sub('plan', {
+    check(root) {
+      const { dir } = currentFeature(root);
+      const errors = checkPlan(readPlan(dir));
+      if (errors.length) fail(`the plan is not ready:\n  ${errors.join('\n  ')}`);
+      print('plan ok');
+    },
+    path(root) {
+      print(planPath(currentFeature(root).dir));
+    },
+  }),
+
+  pr: sub('pr', {
+    start(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const plan = readPlan(dir);
+      const errors = checkPlan(plan);
+      if (errors.length) fail(`fix the plan first (gd plan check):\n  ${errors.join('\n  ')}`);
+      const pr = prFromPlan(plan, a._[0]);
+      const base = a.flags.base || readState(dir).base || defaultBaseRef(root);
+      git(root, ['rev-parse', '--verify', base]);
+      writeState(dir, { ...readState(dir), pr: pr.id, base, prStarted: nowIso() });
+      print(`${pr.id}: ${pr.title}\nbase ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}`);
+    },
+  }),
+
+  status(root) {
+    const { slug, dir } = currentFeature(root);
+    const config = readConfig(root);
+    const state = readState(dir);
+    const plan = readPlan(dir);
+    const planErrors = checkPlan(plan);
+    print(`feature ${slug}: ${plan.title}`);
+    if (planErrors.length) {
+      print(`plan: ${planErrors.length} problem(s), first: ${planErrors[0]}`);
+      return print('next: finish the plan, then `gd plan check`');
+    }
+    const open = listInvestigations(dir).filter((i) => !i.closed);
+    for (const i of open) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
+    const decisions = readDecisions(dir);
+    const guesses = decisions.filter((d) => d.confidence === 'guess');
+    if (decisions.length) print(`decisions ${decisions.length}, guesses ${guesses.length}, due a grade ${dueGuesses(decisions, config.guessReviewDays).length}`);
+    if (!state.pr) return print(`next: \`gd pr start ${plan.prs[0].id}\``);
+    const { pr, asks } = prContext(root, dir);
+    const proven = asks.filter((a) => {
+      const r = readEvidence(dir, a.id);
+      return r && r.exit === 0 && !r.dirty && r.cmd === a.proof && !staleReason(root, r.sha);
+    });
+    print(`${pr.id} ${pr.title}: ${proven.length}/${asks.length} asks proven`);
+    const review = reviewState(dir, pr.id, config.review.rounds);
+    print(`review: ${review.rounds.length} round(s)${review.done ? ', done' : review.problems.length ? `, ${review.problems.length} to triage` : ''}`);
+    const ev = evaluate(root, dir);
+    print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `gd finish`');
+  },
+
+  investigate: sub('investigate', {
+    open(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const { id, card } = openInvestigation(dir, a._.join(' '), a.flags.timebox || 30);
+      print(`${id} opened. Fill the card before reading code: ${card}`);
+    },
+    check(root, argv) {
+      const errors = cardErrors(currentFeature(root).dir, argv[0]);
+      if (errors.length) fail(errors.join('\n'));
+      print(`${argv[0]} card ok`);
+    },
+    close(root, argv) {
+      const a = parseArgs(argv);
+      const item = closeInvestigation(currentFeature(root).dir, a._[0], { answer: a.flags.answer, changed: a.flags.changed, decision: a.flags.decision });
+      print(`${item.id} closed after ${minutesOpen(item, Date.parse(item.closed))} min`);
+    },
+    list(root) {
+      const list = listInvestigations(currentFeature(root).dir);
+      if (!list.length) return print('no investigations');
+      for (const i of list) print(`${i.id} ${i.closed ? 'closed' : `open ${minutesOpen(i)}/${i.timebox} min`}: ${i.question}${i.answer ? ` → ${i.answer}` : ''}`);
+    },
+  }),
+
+  cochange(root, argv) {
+    const a = parseArgs(argv);
+    if (!a._[0]) fail('gd cochange <file>');
+    const r = cochange(root, a._[0]);
+    print(`${r.file}: ${r.commits} commits${r.skipped ? ` (${r.skipped} large commits skipped)` : ''}`);
+    for (const p of r.partners.slice(0, Number(a.flags.top || 15))) print(`${String(p.together).padStart(4)}  ${Math.round(p.ratio * 100).toString().padStart(3)}%  ${p.file}`);
+  },
+
+  blast(root) {
+    const { dir } = currentFeature(root);
+    const { pr, base } = prContext(root, dir);
+    const r = blast(root, { base, planned: pr.files });
+    print(`${pr.id}: ${r.changed.length} file(s) changed since ${base}`);
+    print(r.unplanned.length ? `outside the plan:\n  ${r.unplanned.join('\n  ')}` : 'outside the plan: none');
+    if (r.untouched.length) print(`planned but untouched:\n  ${r.untouched.join('\n  ')}`);
+    if (r.partners.length) print(`often changed together, untouched:\n  ${r.partners.slice(0, 10).map((p) => `${p.file} (with ${p.with}, ${p.together}x, ${Math.round(p.ratio * 100)}%)`).join('\n  ')}`);
+  },
+
+  knockout(root, argv) {
+    const a = parseArgs(argv);
+    if (!a._[0] || !a.rest?.length) fail('gd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>');
+    const { dir } = currentFeature(root);
+    const r = runKnockout(root, dir, { target: a._[0], replace: a.flags.replace, cmd: joinCommand(a.rest), depDirs: readConfig(root).depDirs });
+    if (r.dirty) print('note: uncommitted changes are not in the knockout');
+    print(`${r.id}: baseline exit ${r.baselineExit}, knocked out exit ${r.knockedExit}`);
+    if (r.baselineExit !== 0) print('the baseline already fails: the knockout tells you nothing until it passes');
+    else if (r.knockedExit === 0) print('nothing noticed: the lines are dead, or no check covers them. Look for other callers (cron, flags, other services) before trusting that.');
+    else print(`noticed. Last lines:\n${r.knockedTail}`);
+    print(`log ${r.log}`);
+  },
+
+  decide: sub('decide', {
+    add(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const id = addDecision(dir, { pr: readState(dir).pr, decision: a._.join(' '), why: a.flags.why, confidence: a.flags.confidence, reverse: a.flags.reverse, tripwire: a.flags.tripwire });
+      print(`${id} logged`);
+    },
+    result(root, argv) {
+      const [id, verdict, ...note] = argv;
+      gradeDecision(currentFeature(root).dir, id, verdict, note.join(' '));
+      print(`${id} graded ${verdict}`);
+    },
+    list(root, argv) {
+      const a = parseArgs(argv, ['due']);
+      const { dir } = currentFeature(root);
+      let rows = readDecisions(dir);
+      if (a.flags.due) rows = dueGuesses(rows, readConfig(root).guessReviewDays);
+      if (!rows.length) return print('no decisions');
+      for (const d of rows) print(`${d.id} [${d.confidence}, ${d.reverse}] ${d.decision}${d.tripwire ? ` | tripwire: ${d.tripwire}` : ''}${d.result ? ` | ${d.result}` : ''}`);
+      const cal = calibration(readDecisions(dir));
+      const parts = Object.entries(cal).map(([k, v]) => `${k} ${v.right}/${v.right + v.wrong} right`);
+      if (parts.length) print(`calibration: ${parts.join(', ')}`);
+    },
+  }),
+
+  evidence(root, argv) {
+    const a = parseArgs(argv);
+    const askId = a._[0];
+    if (!askId) fail('gd evidence <An> [-- <command>]');
+    const { dir } = currentFeature(root);
+    const ask = readPlan(dir).asks.find((x) => x.id === askId);
+    if (!ask) fail(`${askId} is not an ask in the plan`);
+    const cmd = a.rest?.length ? joinCommand(a.rest) : ask.proof;
+    if (!cmd) fail(`${askId} has no proof in the plan`);
+    const { rec, out } = runEvidence(root, dir, askId, cmd);
+    print(out.split('\n').slice(-15).join('\n'));
+    print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+    if (rec.cmd !== ask.proof) print(`note: the plan's proof is \`${ask.proof}\`; finish only counts that one`);
+    if (rec.exit !== 0) process.exitCode = 1;
+  },
+
+  redfirst(root, argv) {
+    const a = parseArgs(argv);
+    if (!a.rest?.length) fail('gd redfirst --expect "<msg>" [--tests a,b] -- <test command>');
+    const { dir } = currentFeature(root);
+    const { pr, base } = prContext(root, dir);
+    const { rec, baseOut, headOut } = runRedFirst(root, dir, {
+      pr: pr.id, base, cmd: joinCommand(a.rest), expect: a.flags.expect,
+      tests: a.flags.tests ? a.flags.tests.split(',').map((s) => s.trim()) : null, depDirs: readConfig(root).depDirs,
+    });
+    print(`base ${short(rec.base)}: exit ${rec.baseExit}, message ${rec.baseMatched ? 'found' : 'NOT found'}`);
+    print(`head ${short(rec.sha)}: exit ${rec.headExit}`);
+    if (!rec.ok) {
+      if (rec.baseExit === 0) print('the new tests pass without the change: they do not test it');
+      else if (!rec.baseMatched) print(`the tests fail on the base, but not with "${rec.expect}". Last base lines:\n${baseOut.split('\n').slice(-20).join('\n')}`);
+      if (rec.headExit !== 0) print(`the tests fail on HEAD. Last lines:\n${headOut.split('\n').slice(-20).join('\n')}`);
+      process.exitCode = 1;
+    } else print('red first: ok');
+  },
+
+  review: sub('review', {
+    prompt(root, argv) {
+      const a = parseArgs(argv, ['plan']);
+      const { dir } = currentFeature(root);
+      if (a.flags.plan) {
+        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true });
+        return print(`plan review round ${r.n}: ${r.ask}`);
+      }
+      const { pr, asks, base } = prContext(root, dir);
+      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks });
+      print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}`);
+    },
+    run(root, argv) {
+      const a = parseArgs(argv, ['plan']);
+      const { dir } = currentFeature(root);
+      const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
+      const round = runReviewer(dir, scope, readConfig(root).review.command, root);
+      print(`round ${round.n}: ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
+      for (const f of round.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
+      if (round.findings.items.length) print(`triage every one in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`)`);
+    },
+    status(root, argv) {
+      const a = parseArgs(argv, ['plan']);
+      const { dir } = currentFeature(root);
+      const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
+      const s = reviewState(dir, scope, readConfig(root).review.rounds);
+      if (!s.rounds.length) return print('no rounds yet');
+      for (const r of s.rounds) print(`round ${r.n}: ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
+      for (const p of s.problems) print(`  ${p}`);
+      print(s.done ? 'review done' : 'review not done');
+    },
+  }),
+
+  finish(root) {
+    const { dir } = currentFeature(root);
+    const r = finish(root, dir);
+    for (const w of r.warnings) print(`warning: ${w}`);
+    if (!r.ok) fail(`not ready, ${r.errors.length} problem(s):\n  ${r.errors.join('\n  ')}`);
+    print(r.body);
+    print(`\nPR body saved: ${r.file}`);
+  },
+
+  config: sub('config', {
+    get(root) {
+      print(JSON.stringify(readConfig(root), null, 2));
+    },
+    set(root, argv) {
+      const [key, ...value] = argv;
+      if (!key || !value.length) fail('gd config set <key> <value>');
+      fs.mkdirSync(gdDir(root), { recursive: true });
+      ensureExcluded(root);
+      print(`${key} = ${JSON.stringify(setConfig(root, key, value.join(' ')))}`);
+    },
+  }),
+};
+
+try {
+  main(process.argv.slice(2));
+} catch (err) {
+  if (err instanceof GdError) {
+    process.stderr.write(`gd: ${err.message}\n`);
+    process.exit(2);
+  }
+  throw err;
+}

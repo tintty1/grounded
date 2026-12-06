@@ -1,0 +1,17 @@
+{
+  "name": "grounded",
+  "version": "0.1.0",
+  "description": "Plan, investigate, prove and independently review a feature in small PRs. Skills for coding agents plus the gd CLI.",
+  "type": "module",
+  "bin": {
+    "gd": "bin/gd.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "private": true
+}
