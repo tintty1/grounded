@@ -1,13 +1,15 @@
 ---
 name: grounded
-description: "Use when the owner types /grounded with a feature to build in an existing, large or unfamiliar codebase, or asks to plan a feature as small reviewable PRs with proof. Runs plan, investigation, red-first tests, evidence, screenshot polish for PRs with screens, independent second-model review and a gated PR body through the gd CLI. Not for one-line fixes or questions."
+description: "Use when the owner types /grounded with a feature to build, in any repo (new or old, small or large), or asks to plan a feature as small reviewable PRs with proof. Runs plan, investigation, red-first tests, evidence, screenshot polish for PRs with screens, independent second-model review and a gated PR body through the gd CLI. Not for one-line fixes or questions."
 license: MIT
 compatibility: "Needs the gd CLI on PATH (Node 22+, git). Installed by scripts/install.sh of the grounded repository."
 ---
 
 # grounded
 
-One feature, a few small PRs, and nothing claimed without evidence. The owner works in large repos where parts are not understood. This skill turns "I investigated, still did not understand, so I guessed" into: investigate toward a decision with a stop rule, decide cheaply and reversibly when still unsure, leave a tripwire, and show every guess to the reviewer.
+One feature, a few small PRs, and nothing claimed without evidence. This is the owner's default way to build a feature in any repo: new or old, small or large, theirs or a team's. Plan first, prove every ask, let a different model review, and never guess silently. When a decision depends on something you are not sure of, investigate toward that decision with a stop rule, decide cheaply and reversibly if still unsure, leave a tripwire, and show every guess to the reviewer.
+
+The steps scale with the repo. In a young repo with little history, `gd cochange` and `gd blast` have less to say and investigations are rare; the plan, the proofs, red-first, review and finish stay the same.
 
 `gd` measures, records and refuses. You decide. Never hand-edit files under `.grounded/` that `gd` writes (evidence, redfirst, index.json, state.json); you write `plan.md`, investigation cards and `triage.md`.
 

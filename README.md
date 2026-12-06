@@ -1,14 +1,14 @@
 # grounded
 
-A workflow for building features in a large, complex repo: **plan → investigate with a stop rule → several small PRs → each PR carries evidence and is reviewed by a different model → `gd finish` refuses when evidence is missing.**
+A workflow for building any feature in any repo, new or old, small or large: **plan → investigate with a stop rule → several small PRs → each PR carries evidence and is reviewed by a different model → `gd finish` refuses when evidence is missing.**
 
-The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill), adapted for team repos and a PR workflow instead of one-person prototypes. See `NOTICE.md`.
+The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill), adapted to a PR workflow: small reviewable PRs instead of one long prototype run. See `NOTICE.md`.
 
 ## What it fixes
 
 | Problem | What grounded does |
 |---|---|
-| You read the code, still don't understand it, and pick something | Investigation card: the decision at stake, the options, the cheapest experiment, a prediction and a timebox. Stop when the answer can no longer change the choice |
+| You are not sure how something works, investigate, still are not sure, and pick something | Investigation card: the decision at stake, the options, the cheapest experiment, a prediction and a timebox. Stop when the answer can no longer change the choice |
 | A guess leaves no trace | `gd decide`: every choice is labeled measured / inferred / guess, with the cost to reverse it. A costly guess needs a tripwire (`ASSUMPTION D3`) in the code |
 | You don't know what a piece of code is for | `gd knockout`: remove it in a throwaway worktree and see which tests go red |
 | A file that needed changing gets missed | `gd cochange`, `gd blast`: files that change together, and files changed outside the plan |

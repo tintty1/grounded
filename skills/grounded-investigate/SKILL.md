@@ -1,6 +1,6 @@
 ---
 name: grounded-investigate
-description: "Use when a decision depends on code you do not understand: before changing an unfamiliar module, when two approaches seem possible, or when the owner types /grounded-investigate with a question. Opens an investigation card with a stop rule and a timebox, runs the cheapest experiments (predict-then-run, knockout, co-change, git archaeology, differential check), and ends in an answer or a logged, reversible guess."
+description: "Use when a decision depends on something you are not sure of, in any repo: before changing code you do not fully understand (yours, a teammate's or a library's), when two approaches seem possible, or when the owner types /grounded-investigate with a question. Opens an investigation card with a stop rule and a timebox, runs the cheapest experiments (predict-then-run, knockout, co-change, git archaeology, differential check), and ends in an answer or a logged, reversible guess."
 license: MIT
 compatibility: "Needs the gd CLI on PATH (Node 22+, git)."
 ---
