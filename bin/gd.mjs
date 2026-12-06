@@ -8,7 +8,9 @@ import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
+import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, runPolishJudge } from '../lib/polish.mjs';
 import { buildReviewPrompt, reviewState, runReviewer } from '../lib/review.mjs';
+import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
   currentFeature, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
   parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, writeState,
@@ -47,6 +49,14 @@ Review
   gd review run [--plan]               pipe it to review.command and save findings.md
   gd review status [--plan]            rounds, untriaged findings, done or not
 
+Screens (only for a PR with a UI: line in the plan, or when you ask)
+  gd browsers                          install Playwright and Chromium once, into the grounded folder
+  gd shots [paths...] [--steps f.json] [--base-url u] [--sizes 375x812,...] [--name x | --final]
+                                       screenshots at several sizes, measured checks, contact sheet
+  gd polish prompt [--base-url u]      shoot the PR's screens and write the judge prompt for the next pass
+  gd polish run                        pipe it to polish.command and save findings.md
+  gd polish status
+
 Finish
   gd finish                            check every gate, then write the PR body from the saved files
 
@@ -55,24 +65,48 @@ Settings
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
     review.rounds    default 3
     redfirst.required  default true
+    ui.baseUrl       where the dev server answers, like http://localhost:3000
+    ui.sizes         WIDTHxHEIGHT list; default phone, tablet, laptop, desktop
+    ui.storageState  a Playwright storage file for logged-in pages
+    polish.command   a judge that can open image files (a different model)
+    polish.passes    default 2
 `;
 
 const print = (s = '') => process.stdout.write(s + '\n');
 
-function main(argv) {
+async function shoot(root, config, outDir, targets, flags, label) {
+  let steps = null;
+  let paths = targets;
+  const stepsFile = flags.steps || targets.find((t) => t.startsWith('steps:'))?.slice(6);
+  if (stepsFile) {
+    steps = JSON.parse(fs.readFileSync(path.resolve(root, stepsFile), 'utf8'));
+    paths = null;
+  }
+  const storage = flags.storage || config.ui.storageState;
+  return runShots(root, outDir, {
+    baseUrl: flags['base-url'] || config.ui.baseUrl,
+    paths,
+    steps,
+    sizes: parseSizes(flags.sizes || config.ui.sizes),
+    storageState: storage ? path.resolve(root, storage) : null,
+    label,
+  });
+}
+
+async function main(argv) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return print(HELP);
   const root = repoRoot();
   const handler = COMMANDS[cmd];
   if (!handler) fail(`unknown command ${cmd}: run gd help`);
-  return handler(root, rest);
+  return await handler(root, rest);
 }
 
-const sub = (name, table) => (root, argv) => {
+const sub = (name, table) => async (root, argv) => {
   const [s, ...rest] = argv;
   const h = table[s];
   if (!h) fail(`gd ${name} ${Object.keys(table).join('|')}`);
-  return h(root, rest);
+  return await h(root, rest);
 };
 
 const COMMANDS = {
@@ -296,6 +330,71 @@ const COMMANDS = {
     },
   }),
 
+  browsers() {
+    installBrowsers();
+    print('Playwright and Chromium are ready');
+  },
+
+  async shots(root, argv) {
+    const a = parseArgs(argv, ['final']);
+    const config = readConfig(root);
+    const { dir } = currentFeature(root);
+    let outDir;
+    let targets = a._;
+    let label;
+    if (a.flags.final || !targets.length) {
+      const { pr } = prContext(root, dir);
+      if (!targets.length) targets = pr.ui;
+      if (!targets.length && !a.flags.steps) fail(`${pr.id} has no UI: line in the plan; give paths or --steps`);
+      outDir = a.flags.final ? path.join(polishDir(dir, pr.id), 'final') : path.join(dir, 'shots', a.flags.name || 'latest');
+      label = a.flags.final ? `${pr.id} final` : a.flags.name || 'latest';
+    } else {
+      outDir = path.join(dir, 'shots', a.flags.name || 'latest');
+      label = a.flags.name || 'latest';
+    }
+    const report = await shoot(root, config, outDir, targets, a.flags, label);
+    print(summarize(report));
+    print(`contact sheet ${path.join(outDir, 'contact-sheet.png')}`);
+    if (report.counts.errors) process.exitCode = 1;
+  },
+
+  polish: sub('polish', {
+    async prompt(root, argv) {
+      const a = parseArgs(argv);
+      const config = readConfig(root);
+      const { dir } = currentFeature(root);
+      const { pr, asks, plan } = prContext(root, dir);
+      if (!pr.ui.length && !a.flags.steps) fail(`${pr.id} has no UI: line in the plan`);
+      const done = polishPasses(dir, pr.id);
+      const open = done.find((p) => p.problems.length);
+      if (open) fail(`pass ${open.n} is not finished:\n  ${open.problems.join('\n  ')}`);
+      const n = done.length + 1;
+      const total = Math.max(config.polish.passes, n);
+      const shotsDir = path.join(polishDir(dir, pr.id), `pass-${n}`);
+      const report = await shoot(root, config, shotsDir, pr.ui, a.flags, `${pr.id} polish pass ${n}`);
+      const ask = buildPolishPrompt(dir, { pr: pr.id, asks, plan, n, total, report, shotsDir });
+      print(summarize(report));
+      print(`pass ${n} of ${config.polish.passes}: ${ask}\nGive this file to a judge on a different model that can open images. Save its reply as ${path.join(shotsDir, 'findings.md')}`);
+    },
+    run(root) {
+      const { dir } = currentFeature(root);
+      const { pr } = prContext(root, dir);
+      const p = runPolishJudge(dir, pr.id, readConfig(root).polish.command, root);
+      print(`pass ${p.n}: ${p.findings.none ? 'NO FINDINGS' : `${p.findings.items.length} finding(s)`}`);
+      for (const f of p.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
+      if (p.findings.items.length) print(`triage every one in ${path.join(p.dir, 'triage.md')}`);
+    },
+    status(root) {
+      const { dir } = currentFeature(root);
+      const { pr } = prContext(root, dir);
+      const s = polishState(root, dir, pr.id, readConfig(root).polish.passes);
+      for (const p of s.passes) print(`pass ${p.n}: ${p.shots ? `${p.shots.counts.errors} errors, ${p.shots.counts.warnings} warnings` : 'no screens'}; ${!p.findings ? 'waiting for the judge' : p.findings.none ? 'no findings' : `${p.findings.items.length} finding(s), ${p.triage.length} triaged`}`);
+      if (s.final) print(`final: ${s.final.counts.errors} errors, ${s.final.counts.warnings} warnings at ${short(s.final.sha)}`);
+      for (const e of s.errors) print(`  ${e}`);
+      print(s.errors.length ? 'polish not done' : 'polish done');
+    },
+  }),
+
   finish(root) {
     const { dir } = currentFeature(root);
     const r = finish(root, dir);
@@ -320,7 +419,7 @@ const COMMANDS = {
 };
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch (err) {
   if (err instanceof GdError) {
     process.stderr.write(`gd: ${err.message}\n`);

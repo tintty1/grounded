@@ -15,6 +15,7 @@ Lấy ý tưởng từ [100x-engineer-skill](https://github.com/DeadInternetStud
 | Test luôn pass vì chỉ test chính cái vừa viết | `gd redfirst`: test mới phải fail trên base **với đúng thông báo lỗi đã nêu**, rồi pass trên HEAD |
 | Agent tự tóm tắt "xong" từ trí nhớ | `gd evidence`: chạy proof ở một commit cụ thể, và bằng chứng thành stale khi code đổi |
 | Agent tự review code của mình | `gd review`: reviewer là model khác, chỉ nhận diff, asks và bảng quyết định. Mỗi finding phải accept, reject (kèm `evidence:`) hoặc defer |
+| Giao diện chỉ được nhìn một lần | `gd shots`, `gd polish`: chụp nhiều kích thước màn hình kèm các check đo được (scroll ngang, chữ bị cắt, nút quá nhỏ, ảnh hỏng, lỗi console/HTTP). Mỗi vòng polish có một model khác nhìn screenshot rồi chấm. Chỉ chạy cho PR có dòng `UI:` trong plan |
 | PR description viết theo trí nhớ | `gd finish`: kiểm tra mọi điều kiện, rồi viết PR body từ các file đã lưu. Chỗ đoán được đưa lên đầu cho reviewer |
 
 ## Cài đặt
@@ -37,6 +38,14 @@ gd config set review.command "codex exec -"     # hoặc: claude -p --model <mod
 
 Nếu không đặt, skill `grounded-review` sẽ chạy reviewer bằng subagent dùng model khác.
 
+Phần giao diện chỉ cần khi PR có màn hình:
+
+```bash
+gd browsers                                    # cài Playwright + Chromium một lần, vào thư mục grounded
+gd config set ui.baseUrl http://localhost:3000
+gd config set polish.command "<model khác, đọc được file ảnh>"   # tùy chọn
+```
+
 ## Dùng
 
 Trong Claude Code:
@@ -45,6 +54,7 @@ Trong Claude Code:
 /grounded Thêm xuất hóa đơn ra CSV cho trang billing
 /grounded-investigate Retry trong PaymentClient có ai phụ thuộc không?
 /grounded-review
+/grounded-polish
 ```
 
 Một vòng đầy đủ bằng tay, để hiểu skill làm gì:
@@ -65,6 +75,9 @@ gd decide add "Làm tròn từng dòng, không làm tròn tổng" --why "..." --
 gd redfirst --expect "CSV_TOTAL_MISMATCH" -- npm test -- invoice
 gd evidence A1
 gd blast
+# PR có dòng "UI: /billing/invoices" trong plan, dev server đang chạy:
+gd polish prompt && gd polish run   # chụp, rồi judge nhìn screenshot; viết triage.md, sửa, lặp lại
+gd shots --final                    # phải không còn lỗi
 gd review prompt && gd review run   # rồi viết triage.md, sửa, lặp lại
 gd finish                           # in PR body và lưu vào .grounded/features/<slug>/
 ```
@@ -79,7 +92,8 @@ Mọi thứ nằm trong `.grounded/` ở gốc repo. Thư mục này được th
 
 - `gd` kiểm tra rằng bằng chứng tồn tại, chạy ở đúng commit và chưa stale. Nó không chứng minh proof của bạn đúng: một proof yếu vẫn pass. Plan review (pre-mortem) có nhiệm vụ bắt điều này.
 - `redfirst` và `knockout` chạy trong worktree tạm. Các thư mục dependency (`node_modules`, `.venv`, `vendor`) được symlink sang từ checkout chính. Repo cần build hoặc codegen phức tạp có thể phải cấu hình thêm (`gd config set depDirs ...`) hoặc dùng `--tests`.
-- Phiên bản này chưa có phần chụp màn hình hay polish UI như 100x.
+- Các check giao diện đo được những chỗ hỏng, không đo được cái xấu. Phần đó là việc của judge.
+- Screenshot được lưu kèm hash, nên ảnh bị thay sau khi đo sẽ bị phát hiện. Tuy vậy, agent và tool chạy chung một máy, nên agent cố tình gian lận vẫn có thể giả bằng chứng. Bước kiểm tra cuối cùng vẫn là bạn tự xem.
 
 ## Phát triển
 

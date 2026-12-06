@@ -1,6 +1,6 @@
 ---
 name: grounded
-description: "Use when the owner types /grounded with a feature to build in an existing, large or unfamiliar codebase, or asks to plan a feature as small reviewable PRs with proof. Runs plan, investigation, red-first tests, evidence, independent second-model review and a gated PR body through the gd CLI. Not for one-line fixes or questions."
+description: "Use when the owner types /grounded with a feature to build in an existing, large or unfamiliar codebase, or asks to plan a feature as small reviewable PRs with proof. Runs plan, investigation, red-first tests, evidence, screenshot polish for PRs with screens, independent second-model review and a gated PR body through the gd CLI. Not for one-line fixes or questions."
 license: MIT
 compatibility: "Needs the gd CLI on PATH (Node 22+, git). Installed by scripts/install.sh of the grounded repository."
 ---
@@ -32,7 +32,7 @@ One feature, a few small PRs, and nothing claimed without evidence. The owner wo
    - **Asks**: each a spec with a `Proof:` command whose exit code decides it (a test file, a script, a curl with a check). A proof that would pass while the feature is broken is not a proof.
    - **Riskiest unknown**: one sentence, the 2-3 questions that decide the approach, and what changes when an answer is no.
    - **Must not break**: the one behavior that ruins the feature if it breaks, and its check.
-   - **PRs**: small, each with its asks and expected files. PR1 is a thin end-to-end slice through the least understood area, behind a flag if needed, not a horizontal layer.
+   - **PRs**: small, each with its asks and expected files. PR1 is a thin end-to-end slice through the least understood area, behind a flag if needed, not a horizontal layer. A PR that changes screens gets a `UI:` line with the pages to check (`UI: /billing, /billing/new`, or `UI: steps:<file.json>` for a flow). Backend-only PRs have none.
    - **Out of scope.**
 5. `gd plan check` until it passes.
 6. Pre-mortem: `gd review prompt --plan`, then run the reviewer (see `grounded-review`). Triage, change the plan, repeat until NO FINDINGS or two rounds.
@@ -47,9 +47,10 @@ One feature, a few small PRs, and nothing claimed without evidence. The owner wo
 4. `gd redfirst --expect "<that message>" -- <test command>`: the new tests must fail on the base for the stated reason and pass on HEAD. If they pass on the base, they do not test the change: fix the tests.
 5. `gd evidence A<n>` for each ask of this PR, on committed code.
 6. `gd blast`. A file outside the plan is a finding about your understanding: either the plan was wrong (update it and say why) or the change leaked (revert it). Untouched frequent partners: check each one, and say in a decision why it needs no change.
-7. Review with the `grounded-review` skill until it says done.
-8. `gd finish`. It refuses with a list: fix each, never work around one. When it passes it prints the PR body and saves it under `.grounded/features/<slug>/`.
-9. Report to the owner: the PR body path, the guesses that need their eye, what is left. Then the next PR.
+7. If the PR has a `UI:` line: run the `grounded-polish` skill (polish passes judged by a different model on the screenshots, then `gd shots --final`).
+8. Review with the `grounded-review` skill until it says done.
+9. `gd finish`. It refuses with a list: fix each, never work around one. When it passes it prints the PR body and saves it under `.grounded/features/<slug>/`.
+10. Report to the owner: the PR body path, the guesses that need their eye, what is left. Then the next PR.
 
 ## Stage 2. After the feature
 
