@@ -94,7 +94,7 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   run('git add -A && git commit -qm base && git checkout -qb pr1');
   await gd(dir, ['init', 'export']);
   const plan = (await gd(dir, ['plan', 'path'])).trim();
-  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
+  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
   await gd(dir, ['config', 'set', 'redfirst.required', 'false']);
   await gd(dir, ['config', 'set', 'polish.passes', '1']);
   await gd(dir, ['config', 'set', 'ui.baseUrl', base]);

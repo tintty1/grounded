@@ -13,7 +13,7 @@ Reading code until it makes sense has no end. An investigation here serves one d
 
 `gd investigate open "<question>" [--timebox 30]` and fill the card it prints:
 
-- **Decision**: the choice this serves. If no answer would change it, close the card now with `--changed no`.
+- **Decision**: the choice this serves. If no answer would change it, stop now: `gd investigate drop I<n> --why "<why>"`.
 - **Options**: 2-3, each with "wrong if ...".
 - **Cheapest experiment**: the one that tells the options apart, from the list below.
 - **Prediction**: what you expect, written before running. A vague prediction ("it will probably work") does not count: name values, files, exit codes.
@@ -38,5 +38,5 @@ Label what you learn: measured (command), inferred (file:line), guess.
 Stop when the answer is in, when the answer can no longer change the choice, or when the timebox runs out. Then:
 
 - `gd investigate close I<n> --answer "<what the experiment showed>" --changed yes|no [--decision "<choice>"]`.
-- Still unsure: the owner is here, ask one question with your guess. Away: choose the cheapest reversible option and `gd decide add "<choice>" --why "<reason>" --confidence guess --reverse cheap|costly [--tripwire "ASSUMPTION D<n> ..."]`. Add the tripwire to the code in the same commit.
+- Still unsure: the owner is here, ask one question with your guess. Away: choose the cheapest reversible option and `gd decide add "<choice>" --why "<reason>" --confidence guess --reverse cheap|costly [--tripwire "<what fires when the guess is wrong>"]`. A costly guess needs the tripwire: gd prints a marker (`ASSUMPTION <slug>-D<n>`); put it in the log line, metric or assert and commit it with the change.
 - Worth keeping: when the area will be touched again, add a short note to the repo's own docs (or a per-directory CLAUDE.md) only if the owner's repo already keeps such notes. Each note names the files it covers and the commit it was checked at, so a reader can tell it is stale.

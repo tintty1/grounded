@@ -2,18 +2,18 @@
 // gd: the command line half of the grounded workflow. Skills decide; gd measures, records and refuses.
 import fs from 'node:fs';
 import path from 'node:path';
-import { addDecision, calibration, dueGuesses, gradeDecision, readDecisions } from '../lib/decide.mjs';
+import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { readEvidence, runEvidence, runKnockout, runRedFirst } from '../lib/evidence.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
-import { cardErrors, closeInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
+import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
 import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, runPolishJudge } from '../lib/polish.mjs';
 import { buildReviewPrompt, reviewState, runReviewer } from '../lib/review.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
   currentFeature, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
-  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, writeState,
+  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, toRepoPath, writeState,
 } from '../lib/util.mjs';
 
 const HELP = `gd: plan, investigate, prove and review a feature in small PRs
@@ -29,6 +29,7 @@ Understanding
   gd investigate open "<question>" [--timebox 30]
   gd investigate check <In>            is the card filled in (decision, options, experiment, prediction)
   gd investigate close <In> --answer "..." --changed yes|no [--decision "..."]
+  gd investigate drop <In> --why "..."  stop early: no answer would change the choice
   gd investigate list
   gd cochange <file> [--top 15]        files that change in the same commits
   gd blast                             changed files vs the PR's planned files, and untouched partners
@@ -79,7 +80,14 @@ async function shoot(root, config, outDir, targets, flags, label) {
   let paths = targets;
   const stepsFile = flags.steps || targets.find((t) => t.startsWith('steps:'))?.slice(6);
   if (stepsFile) {
-    steps = JSON.parse(fs.readFileSync(path.resolve(root, stepsFile), 'utf8'));
+    // --steps is relative to where you stand; a steps: entry in the plan is relative to the repo root.
+    const file = flags.steps ? path.resolve(flags.steps) : path.resolve(root, stepsFile);
+    try {
+      steps = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      fail(`cannot read steps from ${file}: ${e.message}`);
+    }
+    if (!Array.isArray(steps)) fail(`${file} must hold a JSON list of steps`);
     paths = null;
   }
   const storage = flags.storage || config.ui.storageState;
@@ -88,7 +96,7 @@ async function shoot(root, config, outDir, targets, flags, label) {
     paths,
     steps,
     sizes: parseSizes(flags.sizes || config.ui.sizes),
-    storageState: storage ? path.resolve(root, storage) : null,
+    storageState: storage ? (flags.storage ? path.resolve(storage) : path.resolve(root, storage)) : null,
     label,
   });
 }
@@ -146,7 +154,7 @@ const COMMANDS = {
       const errors = checkPlan(plan);
       if (errors.length) fail(`fix the plan first (gd plan check):\n  ${errors.join('\n  ')}`);
       const pr = prFromPlan(plan, a._[0]);
-      const base = a.flags.base || readState(dir).base || defaultBaseRef(root);
+      const base = a.flags.base || defaultBaseRef(root);
       git(root, ['rev-parse', '--verify', base]);
       writeState(dir, { ...readState(dir), pr: pr.id, base, prStarted: nowIso() });
       print(`${pr.id}: ${pr.title}\nbase ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}`);
@@ -176,8 +184,8 @@ const COMMANDS = {
       return r && r.exit === 0 && !r.dirty && r.cmd === a.proof && !staleReason(root, r.sha);
     });
     print(`${pr.id} ${pr.title}: ${proven.length}/${asks.length} asks proven`);
-    const review = reviewState(dir, pr.id, config.review.rounds);
-    print(`review: ${review.rounds.length} round(s)${review.done ? ', done' : review.problems.length ? `, ${review.problems.length} to triage` : ''}`);
+    const review = reviewState(root, dir, pr.id, config.review.rounds);
+    print(`review: ${review.rounds.length} round(s), ${review.done ? 'done' : review.blocker}`);
     const ev = evaluate(root, dir);
     print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `gd finish`');
   },
@@ -186,7 +194,7 @@ const COMMANDS = {
     open(root, argv) {
       const a = parseArgs(argv);
       const { dir } = currentFeature(root);
-      const { id, card } = openInvestigation(dir, a._.join(' '), a.flags.timebox || 30);
+      const { id, card } = openInvestigation(dir, a._.join(' '), a.flags.timebox || 30, readState(dir).pr || null);
       print(`${id} opened. Fill the card before reading code: ${card}`);
     },
     check(root, argv) {
@@ -199,6 +207,11 @@ const COMMANDS = {
       const item = closeInvestigation(currentFeature(root).dir, a._[0], { answer: a.flags.answer, changed: a.flags.changed, decision: a.flags.decision });
       print(`${item.id} closed after ${minutesOpen(item, Date.parse(item.closed))} min`);
     },
+    drop(root, argv) {
+      const a = parseArgs(argv);
+      const item = dropInvestigation(currentFeature(root).dir, a._[0], a.flags.why);
+      print(`${item.id} dropped`);
+    },
     list(root) {
       const list = listInvestigations(currentFeature(root).dir);
       if (!list.length) return print('no investigations');
@@ -209,7 +222,7 @@ const COMMANDS = {
   cochange(root, argv) {
     const a = parseArgs(argv);
     if (!a._[0]) fail('gd cochange <file>');
-    const r = cochange(root, a._[0]);
+    const r = cochange(root, toRepoPath(root, a._[0]));
     print(`${r.file}: ${r.commits} commits${r.skipped ? ` (${r.skipped} large commits skipped)` : ''}`);
     for (const p of r.partners.slice(0, Number(a.flags.top || 15))) print(`${String(p.together).padStart(4)}  ${Math.round(p.ratio * 100).toString().padStart(3)}%  ${p.file}`);
   },
@@ -228,7 +241,9 @@ const COMMANDS = {
     const a = parseArgs(argv);
     if (!a._[0] || !a.rest?.length) fail('gd knockout <file>:<from>[-<to>] [--replace "..."] -- <test command>');
     const { dir } = currentFeature(root);
-    const r = runKnockout(root, dir, { target: a._[0], replace: a.flags.replace, cmd: joinCommand(a.rest), depDirs: readConfig(root).depDirs });
+    const sep = a._[0].lastIndexOf(':');
+    const target = sep > 0 ? `${toRepoPath(root, a._[0].slice(0, sep))}${a._[0].slice(sep)}` : a._[0];
+    const r = runKnockout(root, dir, { target, replace: a.flags.replace, cmd: joinCommand(a.rest), depDirs: readConfig(root).depDirs });
     if (r.dirty) print('note: uncommitted changes are not in the knockout');
     print(`${r.id}: baseline exit ${r.baselineExit}, knocked out exit ${r.knockedExit}`);
     if (r.baselineExit !== 0) print('the baseline already fails: the knockout tells you nothing until it passes');
@@ -243,6 +258,7 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const id = addDecision(dir, { pr: readState(dir).pr, decision: a._.join(' '), why: a.flags.why, confidence: a.flags.confidence, reverse: a.flags.reverse, tripwire: a.flags.tripwire });
       print(`${id} logged`);
+      if (a.flags.confidence === 'guess' && a.flags.reverse === 'costly') print(`put "${marker(dir, id)}" in the tripwire's log line, metric or assert; finish checks that it is in the code`);
     },
     result(root, argv) {
       const [id, verdict, ...note] = argv;
@@ -285,7 +301,7 @@ const COMMANDS = {
     const { pr, base } = prContext(root, dir);
     const { rec, baseOut, headOut } = runRedFirst(root, dir, {
       pr: pr.id, base, cmd: joinCommand(a.rest), expect: a.flags.expect,
-      tests: a.flags.tests ? a.flags.tests.split(',').map((s) => s.trim()) : null, depDirs: readConfig(root).depDirs,
+      tests: a.flags.tests ? a.flags.tests.split(',').map((s) => toRepoPath(root, s.trim())) : null, depDirs: readConfig(root).depDirs,
     });
     print(`base ${short(rec.base)}: exit ${rec.baseExit}, message ${rec.baseMatched ? 'found' : 'NOT found'}`);
     print(`head ${short(rec.sha)}: exit ${rec.headExit}`);
@@ -322,11 +338,10 @@ const COMMANDS = {
       const a = parseArgs(argv, ['plan']);
       const { dir } = currentFeature(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const s = reviewState(dir, scope, readConfig(root).review.rounds);
+      const s = reviewState(a.flags.plan ? null : root, dir, scope, readConfig(root).review.rounds);
       if (!s.rounds.length) return print('no rounds yet');
       for (const r of s.rounds) print(`round ${r.n}: ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
-      for (const p of s.problems) print(`  ${p}`);
-      print(s.done ? 'review done' : 'review not done');
+      print(s.done ? 'review done' : `review not done: ${s.blocker}`);
     },
   }),
 
@@ -338,10 +353,20 @@ const COMMANDS = {
   async shots(root, argv) {
     const a = parseArgs(argv, ['final']);
     const config = readConfig(root);
-    const { dir } = currentFeature(root);
     let outDir;
     let targets = a._;
     let label;
+    if (targets.length && !a.flags.final && !fs.existsSync(path.join(gdDir(root), 'current'))) {
+      // Screenshots on request, with no feature started.
+      ensureExcluded(root);
+      outDir = path.join(gdDir(root), 'shots', a.flags.name || 'latest');
+      const report = await shoot(root, config, outDir, targets, a.flags, a.flags.name || 'latest');
+      print(summarize(report));
+      print(`contact sheet ${path.join(outDir, 'contact-sheet.png')}`);
+      if (report.counts.errors) process.exitCode = 1;
+      return;
+    }
+    const { dir } = currentFeature(root);
     if (a.flags.final || !targets.length) {
       const { pr } = prContext(root, dir);
       if (!targets.length) targets = pr.ui;

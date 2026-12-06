@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { globToRegex } from '../lib/util.mjs';
 
 const GD = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'gd.mjs');
 // Nested `node --test` runs report to this runner when NODE_TEST_CONTEXT is set, so drop it.
@@ -46,7 +47,7 @@ Split a bill between people so that no cent is lost. Not tips, not currencies.
 Whether callers expect integer cents. If not, the API changes.
 
 ## Must not break
-The shares always add up to the total.
+The shares always add up to the total, guarded by A1.
 
 ## PRs
 - PR1: split function
@@ -101,7 +102,10 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   gd(dir, ['investigate', 'close', 'I1', '--answer', 'callers pass cents (grep shows 4 call sites)', '--changed', 'no']);
 
   gd(dir, ['decide', 'add', 'Round down and give the remainder to the first people', '--why', 'nobody said who gets the extra cent', '--confidence', 'guess', '--reverse', 'costly'], { ok: false });
-  gd(dir, ['decide', 'add', 'Round down and give the remainder to the first people', '--why', 'nobody said who gets the extra cent', '--confidence', 'guess', '--reverse', 'costly', '--tripwire', 'ASSUMPTION D1 log in split()']);
+  assert.match(
+    gd(dir, ['decide', 'add', 'Round down and give the remainder to the first people', '--why', 'nobody said who gets the extra cent', '--confidence', 'guess', '--reverse', 'costly', '--tripwire', 'a warning log in split() when callers sum shares themselves']),
+    /ASSUMPTION split-bill-D1/,
+  );
 
   // Review: round 1 has a finding, an unjustified reject is refused, round 2 is clean.
   const reply = path.join(dir, '..', `reply-${path.basename(dir)}.txt`);
@@ -111,7 +115,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   const askFile = prompt.match(/round 1: (\S+)/)[1];
   const ask = fs.readFileSync(askFile, 'utf8');
   assert.match(ask, /A1: split\(1000, 3\)/);
-  assert.match(ask, /ASSUMPTION D1/);
+  assert.match(ask, /a warning log in split\(\)/);
   assert.match(ask, /diff --git a\/src\/split\.mjs/);
   assert.match(gd(dir, ['review', 'run']), /F1 \[medium\]/);
   const triage = path.join(path.dirname(askFile), 'triage.md');
@@ -123,10 +127,22 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(fs.readFileSync(gd(dir, ['review', 'prompt']).match(/round 2: (\S+)/)[1], 'utf8'), /Round 1: your findings/);
   assert.match(gd(dir, ['review', 'run']), /NO FINDINGS/);
 
+  assert.match(gd(dir, ['finish'], { ok: false }), /D1: the tripwire is not in the code/);
+  write('src/split.mjs', fs.readFileSync(path.join(dir, 'src/split.mjs'), 'utf8') + '// ASSUMPTION split-bill-D1: remainder goes to the first people\n');
+  run('git commit -qam "tripwire"');
+  // The commit came after review round 2, after the proof and after red-first.
+  const after = gd(dir, ['finish'], { ok: false });
+  assert.match(after, /A1: stale: code changed/);
+  assert.match(after, /round 2 reviewed older code/);
+  assert.doesNotMatch(after, /red-first/);
+  gd(dir, ['evidence', 'A1']);
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  gd(dir, ['review', 'prompt']);
+  gd(dir, ['review', 'run']);
   const done = gd(dir, ['finish']);
   assert.match(done, /pass at [0-9a-f]{8}/);
   assert.match(done, /Reviewers: the guesses come first/);
-  assert.match(done, /2 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred/);
+  assert.match(done, /3 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred/);
   assert.match(done, /failed on the base .* with "LOST_CENTS"/);
 
   // A later code change makes the evidence stale.
@@ -158,4 +174,75 @@ test('blast names files outside the plan', () => {
   write('src/other.mjs', 'z\n');
   const out = gd(dir, ['blast']);
   assert.match(out, /outside the plan:\n\s+src\/other\.mjs/);
+});
+
+test('at the round limit, an accepted finding still needs a round that sees the fix', () => {
+  const { dir, run, write } = repo();
+  write('src/split.mjs', 'x\n');
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'split-bill']);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN.replace('node --test', 'true'));
+  run('git checkout -qb work');
+  gd(dir, ['pr', 'start', 'PR1']);
+  write('src/split.mjs', 'y\n');
+  run('git commit -qam work');
+  gd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  gd(dir, ['config', 'set', 'review.rounds', '1']);
+  gd(dir, ['evidence', 'A1']);
+  const reply = path.join(os.tmpdir(), `gd-limit-${path.basename(dir)}.txt`);
+  fs.writeFileSync(reply, '### F1 [low] y should be z\nsrc/split.mjs:1\nUse z.\n');
+  gd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
+  const ask = gd(dir, ['review', 'prompt']).match(/round 1: (\S+)/)[1];
+  gd(dir, ['review', 'run']);
+  fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 accept: use z\n');
+  assert.match(gd(dir, ['finish'], { ok: false }), /accepted 1 finding/);
+  fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 defer: z is a rename for the next PR\n');
+  gd(dir, ['finish']);
+});
+
+test('investigations can be dropped when no answer would change the choice', () => {
+  const { dir, run, write } = repo();
+  write('a.txt', 'a\n');
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'probe']);
+  const card = gd(dir, ['investigate', 'open', 'Why is the cache 5 minutes?']).match(/: (.+I1\.md)/)[1];
+  gd(dir, ['investigate', 'drop', 'I1', '--why', 'we do not touch the cache'], { ok: false });
+  fs.writeFileSync(card, fs.readFileSync(card, 'utf8').replace(/TODO: the decision[^\n]*/, 'Whether to keep the cache TTL.'));
+  gd(dir, ['investigate', 'drop', 'I1', '--why', 'we keep it either way']);
+  assert.match(gd(dir, ['investigate', 'list']), /I1 closed: .* dropped: we keep it either way/);
+});
+
+test('blast counts only this branch, and paths work from a subfolder', () => {
+  const { dir, run, write } = repo();
+  write('src/split.mjs', 'x\n');
+  write('src/money.mjs', 'm\n');
+  run('git add -A && git commit -qm base');
+  for (let i = 0; i < 3; i++) {
+    write('src/split.mjs', `x${i}\n`);
+    write('src/money.mjs', `m${i}\n`);
+    run(`git commit -qam both${i}`);
+  }
+  gd(dir, ['init', 'split-bill']);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN);
+  run('git checkout -qb work');
+  gd(dir, ['pr', 'start', 'PR1']);
+  write('src/split.mjs', 'y\n');
+  run('git commit -qam work');
+  // main moves on after the branch left it
+  run('git checkout -q main');
+  write('docs/new.md', 'n\n');
+  run('git add -A && git commit -qm "main moves" && git checkout -q work');
+  const out = gd(dir, ['blast']);
+  assert.doesNotMatch(out, /docs\/new\.md/);
+  assert.match(out, /often changed together, untouched:\n\s+src\/money\.mjs/);
+  assert.match(gd(path.join(dir, 'src'), ['cochange', 'split.mjs']), /src\/money\.mjs/);
+});
+
+test('globs: a folder, one part and any depth', () => {
+  assert.ok(globToRegex('src/').test('src/a/b.ts'));
+  assert.ok(globToRegex('src/*.ts').test('src/a.ts'));
+  assert.ok(!globToRegex('src/*.ts').test('src/a/b.ts'));
+  assert.ok(globToRegex('src/**/x.ts').test('src/x.ts'));
+  assert.ok(globToRegex('src/**/x.ts').test('src/a/b/x.ts'));
+  assert.ok(!globToRegex('src/**/x.ts').test('src/ax.ts'));
 });

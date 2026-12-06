@@ -9,12 +9,12 @@ The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios
 | Problem | What grounded does |
 |---|---|
 | You are not sure how something works, investigate, still are not sure, and pick something | Investigation card: the decision at stake, the options, the cheapest experiment, a prediction and a timebox. Stop when the answer can no longer change the choice |
-| A guess leaves no trace | `gd decide`: every choice is labeled measured / inferred / guess, with the cost to reverse it. A costly guess needs a tripwire (`ASSUMPTION D3`) in the code |
+| A guess leaves no trace | `gd decide`: every choice is labeled measured / inferred / guess, with the cost to reverse it. A costly guess needs a tripwire, and `gd finish` checks that its marker (`ASSUMPTION <slug>-D3`) is in the code |
 | You don't know what a piece of code is for | `gd knockout`: remove it in a throwaway worktree and see which tests go red |
 | A file that needed changing gets missed | `gd cochange`, `gd blast`: files that change together, and files changed outside the plan |
 | Tests always pass because they only test what was just written | `gd redfirst`: new tests must fail on the base **with the stated failure message**, then pass on HEAD |
-| The agent says "done" from memory | `gd evidence`: runs the proof at a known commit; the evidence goes stale when the code changes |
-| The agent reviews its own code | `gd review`: the reviewer is a different model and sees only the diff, the asks and the decision table. Each finding is accepted, rejected (with `evidence:`) or deferred |
+| The agent says "done" from memory | `gd evidence`: runs the proof at a known commit; the evidence goes stale when the code changes. "Must not break" has to name the ask whose proof guards it |
+| The agent reviews its own code | `gd review`: the reviewer is a different model and sees only the diff, the asks and the decision table. Each finding is accepted, rejected (with `evidence:`) or deferred. Code committed after the last round, or an accepted fix, needs another round |
 | Screens get looked at once | `gd shots`, `gd polish`: screenshots at several sizes with measured checks (horizontal scroll, clipped text, small tap targets, broken images, console and HTTP errors). Each polish pass is judged by a different model looking at the screenshots. Only for PRs with a `UI:` line in the plan |
 | The PR description is written from memory | `gd finish`: checks every gate, then writes the PR body from the saved files, with guesses listed first for reviewers |
 
@@ -70,7 +70,8 @@ gd pr start PR1
 gd investigate open "Are totals computed before or after tax?"
 gd knockout src/billing/total.ts:40-52 -- npm test
 gd investigate close I1 --answer "after tax: test tax_total went red" --changed yes
-gd decide add "Round each line, not the total" --why "..." --confidence guess --reverse costly --tripwire "ASSUMPTION D1 log in exportCsv"
+gd decide add "Round each line, not the total" --why "..." --confidence guess --reverse costly --tripwire "warn log in exportCsv when totals differ"
+# gd prints the marker ASSUMPTION invoice-export-D1: put it in that log line
 # write tests (with a distinct failure message) and code, commit
 gd redfirst --expect "CSV_TOTAL_MISMATCH" -- npm test -- invoice
 gd evidence A1

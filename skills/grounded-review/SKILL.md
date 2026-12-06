@@ -23,12 +23,17 @@ Add `--plan` to every command below to review the plan (a pre-mortem) instead of
    - `F2 reject: <why the reviewer is wrong> evidence: <file:line, command output or test>`
    - `F3 defer: <why it can wait, and where it is tracked>`
    A reject without evidence is refused. Disagreeing is allowed; disagreeing without proof is not.
-4. Fix the accepted ones, commit, then run again `gd evidence` for affected asks and `gd redfirst` if tests changed.
-5. `gd review status`. It says what is untriaged and whether review is done.
+4. Fix the accepted ones and commit. The proofs are now stale: run `gd evidence` again for every ask, and `gd redfirst` again if you changed its tests.
+5. `gd review status`. It says what blocks the review, or that it is done.
 
 ## When to stop
 
-Done when the last round says NO FINDINGS, or the round limit (`review.rounds`, default 3) is reached with every finding triaged. A finding the reviewer raises again after your reject means your evidence did not convince: look again before rejecting twice. When you stop at the limit with findings left open, the PR body says so; do not hide it.
+Review is done when every finding is triaged, the last round saw the code as it is now, and either:
+
+- the last round said NO FINDINGS, or
+- the round limit (`review.rounds`, default 3) is reached and the last round accepted nothing (only rejects with evidence and defers).
+
+Any commit after a round, a fix or anything else, means the reviewer has not seen the code: run another round. An accepted finding means a code change, so it always needs one more round, even past the limit. A finding the reviewer raises again after your reject means your evidence did not convince: look again before rejecting twice. Deferred findings are listed in the PR body; do not hide them.
 
 ## Setting up a reviewer command
 
