@@ -23,7 +23,7 @@ Add `--plan` to every command below to review the plan (a pre-mortem) instead of
    - `F2 reject: <why the reviewer is wrong> evidence: <file:line, command output or test>`
    - `F3 defer: <why it can wait, and where it is tracked>`
    A reject without evidence is refused. Disagreeing is allowed; disagreeing without proof is not.
-4. Fix the accepted ones and commit. The proofs are now stale: run `gd evidence` again for every ask, and `gd redfirst` again if you changed its tests.
+4. Fix the accepted ones and commit. The proofs are now stale: run `gd evidence` again for every ask, `gd redfirst` again if you changed its tests, and for a PR with a `UI:` line `gd shots --final` again.
 5. `gd review status`. It says what blocks the review, or that it is done.
 
 ## When to stop

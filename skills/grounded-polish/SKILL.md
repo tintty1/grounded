@@ -46,17 +46,19 @@ Shoot empty, loading and error states too when the feature has them: seed or moc
    - With `polish.command` set: `gd polish run`. The command must run a different model that can open image files.
    - Without it: start a subagent on a **different model** from yours that can read images (in Claude Code, the Agent tool with another `model`). Its prompt is the full text of `ask.md`. Save its reply verbatim as `pass-<n>/findings.md`.
 5. Triage every finding in `pass-<n>/triage.md`: `F1 accept: ...`, `F2 reject: ... evidence: ...`, `F3 defer: ...`.
-6. Fix the accepted ones and measured errors. Then the next pass, until `polish.passes` are done.
+6. Fix the accepted ones and measured errors. Then the next pass, until `polish.passes` are done. If the last pass accepted a finding, run one more pass so the judge sees the fix; finish refuses otherwise.
 
 ## Final screens
 
-After the last pass, commit, then `gd shots --final`. It must have zero errors; warnings are listed in the PR body. `gd polish status` shows the counts per pass. Then continue with review and `gd finish`.
+After the last pass, commit, then `gd shots --final`. It always shoots every entry of the PR's `UI:` line at `ui.sizes` (it refuses paths, `--sizes` or `--steps`), and must have zero errors and at least one screenshot. Any later commit, or a change to the `UI:` line or `ui.sizes`, means running it again. `gd polish status` shows the counts per pass. Then continue with review and `gd finish`.
 
 If the owner wants the screenshots in the PR, upload the contact sheet with their image upload tool when they ask; gd only links the local file.
 
 ## What the checks mean
 
-- **error**: horizontal scroll, broken image, blank page, console error, uncaught exception, HTTP 4xx/5xx. Finish refuses final screens with any.
-- **warning**: clipped text (overflow hidden without an ellipsis), tap targets under 24x24 px. Worth fixing; not a gate.
+- **error**: horizontal scroll, broken image, blank page, console error, uncaught exception, the page itself answering 4xx/5xx, or a redirect away from the requested path (usually a logged-out session: set `ui.storageState`). Finish refuses final screens with any.
+- **warning**: a failed API call or asset (a 401 from `/api/me` on a login page can be expected), clipped text (overflow hidden without an ellipsis), text overflowing its box, and controls smaller than 24x24 px in both directions (a checkbox inside or tied to a label is fine). Worth reading; not a gate.
+
+Screen-reader-only text (clipped or 1px boxes) is not reported. Each shot needs a distinct name.
 
 Measured checks find breakage, not ugliness. A screen with zero errors can still be weak: that is what the judge is for.

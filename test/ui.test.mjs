@@ -24,6 +24,10 @@ const CLEAN = `<!doctype html><meta name=viewport content="width=device-width"><
 const BROKEN = `<!doctype html><meta name=viewport content="width=device-width"><style>body{font:16px sans-serif;margin:0}.wide{width:900px;background:#eee}.box{width:60px;height:20px;overflow:hidden;white-space:nowrap}</style>
 <div class=wide>wide table</div><div class=box>this label is far too long to fit</div><button style="width:14px;height:14px;padding:0"></button><img src="/missing.png" width=40 height=40><script>console.error('boom')</script>`;
 
+const CHECKS = `<!doctype html><meta name=viewport content="width=device-width"><style>body{font:16px sans-serif;margin:24px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}</style>
+<h1>Sign in</h1><span class=sr>Skip to content</span><label><input type=checkbox> Remember me</label><input type=text placeholder=email>
+<script>fetch('/api/me')</script>`;
+
 let server;
 let base;
 const site = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-site-'));
@@ -32,11 +36,13 @@ before(async () => {
   if (skip) return;
   fs.writeFileSync(path.join(site, 'clean.html'), CLEAN);
   fs.writeFileSync(path.join(site, 'broken.html'), BROKEN);
+  fs.writeFileSync(path.join(site, 'checks.html'), CHECKS);
   const script = `const http = require('http'), fs = require('fs'), path = require('path');
 const srv = http.createServer((q, s) => {
   const f = path.join(${JSON.stringify(site)}, q.url.split('?')[0]);
   if (fs.existsSync(f) && fs.statSync(f).isFile()) { s.setHeader('content-type', 'text/html'); s.end(fs.readFileSync(f)); }
-  else { s.statusCode = 404; s.end('no'); }
+  else if (q.url === '/billing') { s.statusCode = 302; s.setHeader('location', '/checks.html'); s.end(); }
+  else { s.statusCode = q.url.startsWith('/api/') ? 401 : 404; s.end('no'); }
 });
 srv.listen(0, '127.0.0.1', () => console.log(srv.address().port));`;
   server = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -124,12 +130,41 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   fs.writeFileSync(path.join(dir, '.grounded/features/export/polish/PR1/pass-1/triage.md'), 'F1 accept: moved the button next to the heading\n');
 
   await gd(dir, ['shots', '--final']);
+  // The accepted fix has not been seen by the judge yet.
+  assert.match(await gd(dir, ['finish'], { ok: false }), /polish pass 1 accepted 1 finding/);
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  await gd(dir, ['polish', 'prompt']);
+  await gd(dir, ['polish', 'run']);
+
+  // --final cannot be narrowed to fewer pages or sizes.
+  await gd(dir, ['shots', '--final', '/clean.html'], { ok: false });
+  await gd(dir, ['shots', '--final', '--sizes', '375x700'], { ok: false });
+  await gd(dir, ['shots', '--final']);
   const done = await gd(dir, ['finish']);
   assert.match(done, /## Screens/);
-  assert.match(done, /Errors\/warnings per pass: 0\/0 → final 0\/0/);
+  assert.match(done, /Errors\/warnings per pass: 0\/0 → 0\/0 → final 0\/0/);
+
+  // Changing the sizes after the final run makes it no longer match.
+  await gd(dir, ['config', 'set', 'ui.sizes', '375x700']);
+  assert.match(await gd(dir, ['finish'], { ok: false }), /final screens were taken at 375x700,1280x800, but ui.sizes is 375x700/);
+  await gd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
 
   // Swapping a screenshot after it was measured is caught.
   const shot = path.join(dir, '.grounded/features/export/polish/PR1/final/clean-html@375x700.png');
   fs.appendFileSync(shot, 'x');
   assert.match(await gd(dir, ['finish'], { ok: false }), /changed after it was measured/);
+});
+
+test('expected API failures warn, redirects fail, screen-reader text and labeled checkboxes pass', { skip }, async () => {
+  const { dir, run } = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  run('git add -A && git commit -qm base');
+  const ok = await gd(dir, ['shots', '/checks.html', '--base-url', base, '--sizes', '375x700', '--name', 'checks']);
+  assert.match(ok, /1 screens, 0 errors, 1 warnings/);
+  assert.match(ok, /warning checks-html@375: HTTP 401/);
+  const moved = await gd(dir, ['shots', '/billing', '--base-url', base, '--sizes', '375x700', '--name', 'billing'], { ok: false });
+  assert.match(moved, /redirected from \/billing to \/checks\.html/);
+  const steps = path.join(dir, 'steps.json');
+  fs.writeFileSync(steps, JSON.stringify([{ goto: '/checks.html' }]));
+  assert.match(await gd(dir, ['shots', '--steps', steps, '--base-url', base, '--sizes', '375x700', '--name', 'noshot', '/x'], { ok: false }), /no screenshots were taken/);
 });

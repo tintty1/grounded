@@ -98,6 +98,7 @@ async function shoot(root, config, outDir, targets, flags, label) {
     sizes: parseSizes(flags.sizes || config.ui.sizes),
     storageState: storage ? (flags.storage ? path.resolve(storage) : path.resolve(root, storage)) : null,
     label,
+    targets: flags.steps ? [`steps:${flags.steps}`] : targets,
   });
 }
 
@@ -290,6 +291,7 @@ const COMMANDS = {
     const { rec, out } = runEvidence(root, dir, askId, cmd);
     print(out.split('\n').slice(-15).join('\n'));
     print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+    if (rec.wrote.length) print(`note: the proof writes files git sees (${rec.wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);
     if (rec.cmd !== ask.proof) print(`note: the plan's proof is \`${ask.proof}\`; finish only counts that one`);
     if (rec.exit !== 0) process.exitCode = 1;
   },
@@ -367,6 +369,8 @@ const COMMANDS = {
       return;
     }
     const { dir } = currentFeature(root);
+    if (a.flags.final && (targets.length || a.flags.sizes || a.flags.steps))
+      fail('--final always shoots the PR\'s UI line at ui.sizes: drop the paths, --sizes and --steps (change the plan or the config instead)');
     if (a.flags.final || !targets.length) {
       const { pr } = prContext(root, dir);
       if (!targets.length) targets = pr.ui;
@@ -389,7 +393,8 @@ const COMMANDS = {
       const config = readConfig(root);
       const { dir } = currentFeature(root);
       const { pr, asks, plan } = prContext(root, dir);
-      if (!pr.ui.length && !a.flags.steps) fail(`${pr.id} has no UI: line in the plan`);
+      if (!pr.ui.length) fail(`${pr.id} has no UI: line in the plan`);
+      if (a.flags.steps || a.flags.sizes) fail('polish shoots the PR\'s UI line at ui.sizes: change the plan or the config instead of passing --steps or --sizes');
       const done = polishPasses(dir, pr.id);
       const open = done.find((p) => p.problems.length);
       if (open) fail(`pass ${open.n} is not finished:\n  ${open.problems.join('\n  ')}`);
@@ -412,7 +417,8 @@ const COMMANDS = {
     status(root) {
       const { dir } = currentFeature(root);
       const { pr } = prContext(root, dir);
-      const s = polishState(root, dir, pr.id, readConfig(root).polish.passes);
+      const config = readConfig(root);
+      const s = polishState(root, dir, pr, config.polish.passes, parseSizes(config.ui.sizes));
       for (const p of s.passes) print(`pass ${p.n}: ${p.shots ? `${p.shots.counts.errors} errors, ${p.shots.counts.warnings} warnings` : 'no screens'}; ${!p.findings ? 'waiting for the judge' : p.findings.none ? 'no findings' : `${p.findings.items.length} finding(s), ${p.triage.length} triaged`}`);
       if (s.final) print(`final: ${s.final.counts.errors} errors, ${s.final.counts.warnings} warnings at ${short(s.final.sha)}`);
       for (const e of s.errors) print(`  ${e}`);

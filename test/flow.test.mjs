@@ -246,3 +246,74 @@ test('globs: a folder, one part and any depth', () => {
   assert.ok(globToRegex('src/**/x.ts').test('src/a/b/x.ts'));
   assert.ok(!globToRegex('src/**/x.ts').test('src/ax.ts'));
 });
+
+test('plan parsing reports malformed lines and accepts a brief about TODO lists', () => {
+  const { dir, run, write } = repo();
+  write('a.txt', 'a\n');
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'todo-page']);
+  const plan = gd(dir, ['plan', 'path']).trim();
+  const good = PLAN.replace('let people split a bill', 'Add a TODO list page.');
+  fs.writeFileSync(plan, good);
+  gd(dir, ['plan', 'check']);
+  fs.writeFileSync(plan, good.replace('## Riskiest unknown', '- **A2**: export works\n  Proof: `true`\n\n## Riskiest unknown'));
+  const out = gd(dir, ['plan', 'check'], { ok: false });
+  assert.match(out, /"- \*\*A2\*\*: export works" is not `- A<n>: spec`/);
+  assert.match(out, /a Proof line with no ask above it/);
+  fs.writeFileSync(plan, good.replace('  Files: src/split.mjs, test/', '  Files: src/split.mjs, test/\n  Files: other.mjs'));
+  assert.match(gd(dir, ['plan', 'check'], { ok: false }), /PR1 has two Files lines/);
+});
+
+test('gates: rounds not made by gd, guesses logged before the PR, stderr from the reviewer, proofs that write files', () => {
+  const { dir, run, write } = repo();
+  write('src/split.mjs', 'x\n');
+  write('.gitignore', '');
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'split-bill']);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN.replace('node --test', 'echo hi > out.txt'));
+  gd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  // A costly guess logged in planning, before any PR is started.
+  gd(dir, ['decide', 'add', 'Keep the old rounding', '--why', 'unknown callers', '--confidence', 'guess', '--reverse', 'costly', '--tripwire', 'warn log']);
+  run('git checkout -qb work');
+  gd(dir, ['pr', 'start', 'PR1']);
+  write('src/split.mjs', 'y\n');
+  run('git commit -qam work');
+
+  gd(dir, ['evidence', 'A1']);
+  gd(dir, ['evidence', 'A1']);
+  let out = gd(dir, ['finish'], { ok: false });
+  assert.match(out, /the proof writes files that git sees \(out\.txt\)/);
+  assert.match(out, /D1: the tripwire is not in the code/);
+  write('.gitignore', 'out.txt\n');
+  write('src/split.mjs', 'y // ASSUMPTION split-bill-D1\n');
+  run('git add -A && git commit -qm "ignore output, tripwire"');
+  gd(dir, ['evidence', 'A1']);
+
+  // The reviewer logs the prompt to stderr: only stdout counts.
+  gd(dir, ['config', 'set', 'review.command', 'cat >&2; echo NO FINDINGS']);
+  gd(dir, ['review', 'prompt']);
+  assert.match(gd(dir, ['review', 'run']), /NO FINDINGS/);
+  gd(dir, ['finish']);
+
+  // A round written by hand, with no recorded commit, does not count.
+  const r2 = path.join(dir, '.grounded/features/split-bill/review/PR1/round-2');
+  fs.mkdirSync(r2, { recursive: true });
+  fs.writeFileSync(path.join(r2, 'findings.md'), 'NO FINDINGS\n');
+  assert.match(gd(dir, ['finish'], { ok: false }), /no recorded commit/);
+});
+
+test('red-first finds a test that was moved and edited', () => {
+  const { dir, run, write } = repo();
+  write('src/a.mjs', 'export const f = () => 1;\n');
+  write('test/old.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { f } from '../src/a.mjs';\ntest('one', () => assert.equal(f(), 1));\n");
+  run('git add -A && git commit -qm base');
+  gd(dir, ['init', 'split-bill']);
+  fs.writeFileSync(gd(dir, ['plan', 'path']).trim(), PLAN);
+  run('git checkout -qb work');
+  gd(dir, ['pr', 'start', 'PR1']);
+  run('git mv test/old.test.mjs test/new.test.mjs');
+  write('test/new.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { f } from '../src/a.mjs';\ntest('two', () => assert.equal(f(), 2, 'WANT_TWO'));\n");
+  write('src/a.mjs', 'export const f = () => 2;\n');
+  run('git add -A && git commit -qm "f returns 2"');
+  assert.match(gd(dir, ['redfirst', '--expect', 'WANT_TWO', '--', 'node', '--test']), /red first: ok/);
+});

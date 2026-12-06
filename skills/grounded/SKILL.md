@@ -36,7 +36,7 @@ The steps scale with the repo. In a young repo with little history, `gd cochange
    - **Must not break**: the one behavior that ruins the feature if it breaks, and the ask whose proof guards it ("guarded by A2"). `gd plan check` refuses it without one.
    - **PRs**: small, each with its asks and expected files. PR1 is a thin end-to-end slice through the least understood area, behind a flag if needed, not a horizontal layer. A PR that changes screens gets a `UI:` line with the pages to check (`UI: /billing, /billing/new`, or `UI: steps:<file.json>` for a flow). Backend-only PRs have none.
    - **Out of scope.**
-5. `gd plan check` until it passes.
+5. `gd plan check` until it passes. It is strict on format: items are `- A<n>: ...` and `- PR<n>: ...`, each ask has one indented `Proof:` line, each PR has at most one `Asks:`, `Files:` and `UI:` line, and a field starting with `TODO:` is still a placeholder.
 6. Pre-mortem: `gd review prompt --plan`, then run the reviewer (see `grounded-review`). Triage, change the plan, repeat until NO FINDINGS or two rounds.
 7. Riskiest unknown first: if it cannot be answered by reading, run the `grounded-investigate` skill on it now. A spike branch answers a question and is thrown away; write the question before you start it.
 8. Send the owner the plan in at most 10 lines: goal, PRs with one line each, riskiest unknown and its answer, open guesses. When they are here, wait for a go on a plan with costly guesses.
