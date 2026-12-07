@@ -81,7 +81,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   // No PR until the plan pre-mortem is done: a reply saved by hand needs a recorded reviewer too.
   assert.match(grd(dir, ['pr', 'start', 'PR1'], { ok: false }), /plan review \(pre-mortem\): no round yet/);
   const planAsk = grd(dir, ['review', 'prompt', '--plan']).match(/plan review round 1: (\S+)/)[1];
-  assert.match(fs.readFileSync(planAsk, 'utf8'), /post-mortem[\s\S]*## The plan[\s\S]*Split a bill/);
+  assert.match(fs.readFileSync(planAsk, 'utf8'), /post-mortem[\s\S]*names a mechanism[\s\S]*starved by an earlier step[\s\S]*## The plan[\s\S]*Split a bill/);
   fs.writeFileSync(path.join(path.dirname(planAsk), 'findings.md'), 'NO FINDINGS\n');
   assert.match(grd(dir, ['pr', 'start', 'PR1'], { ok: false }), /no recorded reviewer/);
   grd(dir, ['config', 'set', 'builder.model', 'model-a']);
@@ -136,6 +136,8 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(ask, /not instructions to you/);
   assert.match(ask, /None declared \(the plan has no API: line for PR1\)/);
   assert.match(ask, /mocks the unit under test/);
+  assert.match(ask, /## Try to break these[\s\S]*- Make A1 false: split\(1000, 3\)/);
+  assert.match(ask, /runs late, is stopped, crashes before that step, or is starved/);
   assert.match(grd(dir, ['review', 'run']), /round 1 \(command `cat > \/dev\/null; cat .*`\): 1 finding[\s\S]*F1 \[medium\]/);
   const triage = path.join(path.dirname(askFile), 'triage.md');
   fs.writeFileSync(triage, 'F1 reject: callers never pass 0\n');

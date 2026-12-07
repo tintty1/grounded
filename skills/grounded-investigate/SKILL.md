@@ -1,6 +1,6 @@
 ---
 name: grounded-investigate
-description: "Use when a decision depends on something you are not sure of, in any repo: before changing code you do not fully understand (yours, a teammate's or a library's), when two approaches seem possible, or when the owner types /grounded-investigate with a question. Opens an investigation card with a stop rule and a timebox, runs the cheapest experiments (predict-then-run, knockout, co-change, git archaeology, differential check), and ends in an answer or a logged, reversible guess."
+description: "Use when a decision depends on something you are not sure of, in any repo: before changing code you do not fully understand (yours, a teammate's or a library's), when two approaches seem possible, when a correctness or money rule depends on a background job and you do not know what happens if it is late or never runs, or when the owner types /grounded-investigate with a question. Opens an investigation card with a stop rule and a timebox, runs the cheapest experiments (predict-then-run, knockout, co-change, git archaeology, differential check), and ends in an answer or a logged, reversible guess."
 license: MIT
 compatibility: "Needs the grd CLI on PATH (Node 22+, git)."
 ---
@@ -8,6 +8,8 @@ compatibility: "Needs the grd CLI on PATH (Node 22+, git)."
 # grounded-investigate
 
 Reading code until it makes sense has no end. An investigation here serves one decision, has a timebox, and ends when the answer would no longer change the choice.
+
+A common one: a rule rests on a background job (a cron, sweep, queue worker or reconcile) and you cannot say what happens when the job is late, stopped, crashes before its step, or is starved by an earlier step in the same task. Open a card. The cheapest experiment is usually predict-then-run with the job not running: can an expired credit still be spent? The decision is whether to enforce the rule on the write path too or to log the dependency with its monitoring and exposure.
 
 ## 1. Open the card before reading code
 
