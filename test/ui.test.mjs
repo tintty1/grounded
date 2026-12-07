@@ -102,32 +102,40 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   const plan = (await grd(dir, ['plan', 'path'])).trim();
   fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
   await grd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  await grd(dir, ['config', 'set', 'check.none', 'static page']);
   await grd(dir, ['config', 'set', 'polish.passes', '1']);
   await grd(dir, ['config', 'set', 'ui.baseUrl', base]);
   await grd(dir, ['config', 'set', 'ui.sizes', '375x700,1280x800']);
+  const reply = path.join(os.tmpdir(), `grd-reply-${path.basename(dir)}.txt`);
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  await grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
+  await grd(dir, ['review', 'prompt', '--plan']);
+  await grd(dir, ['review', 'run', '--plan']);
   await grd(dir, ['pr', 'start', 'PR1']);
   fs.writeFileSync(path.join(dir, 'page.txt'), 'v2\n');
   run('git commit -qam v2');
   await grd(dir, ['evidence', 'A1']);
-
-  const reply = path.join(os.tmpdir(), `grd-reply-${path.basename(dir)}.txt`);
-  fs.writeFileSync(reply, 'NO FINDINGS\n');
-  await grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
   await grd(dir, ['review', 'prompt']);
   await grd(dir, ['review', 'run']);
 
   assert.match(await grd(dir, ['finish'], { ok: false }), /polish: 0 of 1 passes[\s\S]*no final screens/);
 
+  // A judge's reply saved by hand needs a recorded judge, like a review round.
   fs.writeFileSync(reply, '### F1 [medium] the export button sits far from the table\nclean @ 1280\nMove it next to the heading.\n');
-  await grd(dir, ['config', 'set', 'polish.command', `cat > /dev/null; cat ${reply}`]);
   const prompt = await grd(dir, ['polish', 'prompt']);
-  const ask = fs.readFileSync(prompt.match(/pass 1 of 1: (\S+)/)[1], 'utf8');
+  const askFile = prompt.match(/pass 1 of 1: (\S+)/)[1];
+  const ask = fs.readFileSync(askFile, 'utf8');
   assert.match(ask, /STRUCTURE/);
   assert.match(ask, /contact-sheet\.png/);
   assert.match(ask, /clean-html@1280x800\.png/);
-  await grd(dir, ['polish', 'run']);
+  await grd(dir, ['polish', 'record', '--model', 'judge-model'], { ok: false });
+  fs.copyFileSync(reply, path.join(path.dirname(askFile), 'findings.md'));
+  assert.match(await grd(dir, ['finish'], { ok: false }), /polish pass 1: no recorded judge/);
+  assert.match(await grd(dir, ['polish', 'record', '--model', 'judge-model']), /pass 1 \(model judge-model\): 1 finding/);
   assert.match(await grd(dir, ['finish'], { ok: false }), /polish pass 1: F1 is not triaged/);
   fs.writeFileSync(path.join(dir, '.grounded/features/export/polish/PR1/pass-1/triage.md'), 'F1 accept: moved the button next to the heading\n');
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  await grd(dir, ['config', 'set', 'polish.command', `cat > /dev/null; cat ${reply}`]);
 
   await grd(dir, ['shots', '--final']);
   // The accepted fix has not been seen by the judge yet.
@@ -153,6 +161,32 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   const shot = path.join(dir, '.grounded/features/export/polish/PR1/final/clean-html@375x700.png');
   fs.appendFileSync(shot, 'x');
   assert.match(await grd(dir, ['finish'], { ok: false }), /changed after it was measured/);
+});
+
+test('light mode skips the polish passes but still needs clean final screens', { skip }, async () => {
+  const { dir, run } = repo();
+  fs.writeFileSync(path.join(dir, 'page.txt'), 'v1\n');
+  run('git add -A && git commit -qm base && git checkout -qb pr1');
+  await grd(dir, ['init', 'export', '--light']);
+  const plan = (await grd(dir, ['plan', 'path'])).trim();
+  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
+  await grd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  await grd(dir, ['config', 'set', 'check.none', 'static page']);
+  await grd(dir, ['config', 'set', 'ui.baseUrl', base]);
+  await grd(dir, ['config', 'set', 'ui.sizes', '375x700']);
+  await grd(dir, ['config', 'set', 'review.command', 'cat > /dev/null; echo NO FINDINGS']);
+  await grd(dir, ['pr', 'start', 'PR1']);
+  fs.writeFileSync(path.join(dir, 'page.txt'), 'v2\n');
+  run('git commit -qam v2');
+  await grd(dir, ['evidence', 'A1']);
+  await grd(dir, ['review', 'prompt']);
+  await grd(dir, ['review', 'run']);
+  const refused = await grd(dir, ['finish'], { ok: false });
+  assert.match(refused, /polish: no final screens after the last pass: `grd shots --final`/);
+  assert.doesNotMatch(refused, /passes done/);
+  await grd(dir, ['shots', '--final']);
+  const done = await grd(dir, ['finish']);
+  assert.match(done, /No polish passes \(light mode\)\. Final screens: 0 errors/);
 });
 
 test('expected API failures warn, redirects fail, screen-reader text and labeled checkboxes pass', { skip }, async () => {

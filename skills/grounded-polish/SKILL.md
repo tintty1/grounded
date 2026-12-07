@@ -12,6 +12,7 @@ A screen is checked twice: by the tool for what can be measured, and by a judge 
 ## When it runs
 
 - The PR's entry in the plan has a `UI:` line: `UI: /billing, /billing/new`, or `UI: steps:e2e/export-steps.json` for a flow. `grd finish` then requires the polish passes and clean final screens.
+- In light mode (`grd init --light`) the polish passes are skipped, but a PR with a `UI:` line still needs clean final screens: go straight to `grd shots --final`.
 - The owner asks for screenshots or polish of a page: run `grd shots <paths>` and report; no gate.
 - A backend-only PR has no `UI:` line and skips all of this.
 
@@ -42,9 +43,9 @@ Shoot empty, loading and error states too when the feature has them: seed or moc
 1. Fix what you know first, commit or not (the screens record whether the tree was dirty).
 2. `grd polish prompt`: shoots every `UI:` page at every size into `polish/<PR>/pass-<n>/`, prints the measured errors and warnings, and writes `ask.md` for the judge. The pass focus is set by its number: structure first, then craft and the moment.
 3. Open `contact-sheet.png` yourself to see what the judge will see, but do not send the judge your opinion.
-4. Run the judge on `ask.md` and nothing else:
-   - With `polish.command` set: `grd polish run`. The command must run a different model that can open image files.
-   - Without it: start a subagent on a **different model** from yours that can read images (in Claude Code, the Agent tool with another `model`). Its prompt is the full text of `ask.md`. Save its reply verbatim as `pass-<n>/findings.md`.
+4. Run the judge on `ask.md` and nothing else, and record who it was:
+   - With `polish.command` set: `grd polish run`. The command must run a different model that can open image files. It saves `findings.md` and records the command.
+   - Without it: start a subagent on a **different model** from yours that can read images (in Claude Code, the Agent tool with another `model`). Its prompt is the full text of `ask.md`. Save its reply verbatim as `pass-<n>/findings.md`, then `grd polish record --model <the model id you gave the subagent>`. A pass with no recorded judge does not count.
 5. Triage every finding in `pass-<n>/triage.md`: `F1 accept: ...`, `F2 reject: ... evidence: ...`, `F3 defer: ...`.
 6. Fix the accepted ones and measured errors. Then the next pass, until `polish.passes` are done. If the last pass accepted a finding, run one more pass so the judge sees the fix; finish refuses otherwise.
 
