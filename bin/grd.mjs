@@ -2,14 +2,17 @@
 // grd: the command line half of the grounded workflow. Skills decide; grd measures, records and refuses.
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkProblem, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
+import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
 import { readEvidence, runEvidence, runKnockout, runRedFirst } from '../lib/evidence.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
-import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, runPolishJudge } from '../lib/polish.mjs';
-import { buildReviewPrompt, reviewState, runReviewer } from '../lib/review.mjs';
+import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, recordJudge, runPolishJudge } from '../lib/polish.mjs';
+import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewState, runReviewer, sameModelWarning } from '../lib/review.mjs';
+import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
   currentFeature, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
@@ -19,10 +22,14 @@ import {
 const HELP = `grd: plan, investigate, prove and review a feature in small PRs
 
 Feature
-  grd init <slug> [--title "..."]      start a feature (or switch to it) and write the plan template
+  grd init <slug> [--title "..."] [--light]
+                                       start a feature (or switch to it) and write the plan template.
+                                       --light: one or two PRs, nothing costly to reverse: no plan pre-mortem,
+                                       no polish passes, one review round
   grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
   grd plan path                         print the plan file path
-  grd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master
+  grd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master.
+                                       Refuses until the plan review (pre-mortem) is done, unless --light
   grd status                            where the feature and the PR stand, and the next step
 
 Understanding
@@ -44,10 +51,18 @@ Proof
   grd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
   grd redfirst --expect "<msg>" [--tests a,b] -- <test command>
                                        new tests fail on the base with <msg>, pass on HEAD
+  grd check                             run the repo's unit tests, lint and typecheck (check.*) at HEAD and record them
+  grd deps                              new dependencies in the diff: look each one up on its registry
+  grd deps ack <registry:name> --why "..."
+                                       accept one the registry could not confirm (offline, private package)
+  grd scan                              secret scan of the diff: key patterns, .env files
+  grd scan allow <id> --why "..."       mark a hit as not a secret (a fixture, a public key)
 
 Review
-  grd review prompt [--plan]            write the reviewer's prompt for the next round
+  grd review prompt [--plan]            write the reviewer's prompt for the next round (--plan: the pre-mortem)
   grd review run [--plan]               pipe it to review.command and save findings.md
+  grd review record --model <id> [--plan]
+                                       a subagent reviewed: findings.md is saved, record which model wrote it
   grd review status [--plan]            rounds, untriaged findings, done or not
 
 Screens (only for a PR with a UI: line in the plan, or when you ask)
@@ -56,6 +71,7 @@ Screens (only for a PR with a UI: line in the plan, or when you ask)
                                        screenshots at several sizes, measured checks, contact sheet
   grd polish prompt [--base-url u]      shoot the PR's screens and write the judge prompt for the next pass
   grd polish run                        pipe it to polish.command and save findings.md
+  grd polish record --model <id>        a subagent judged: findings.md is saved, record which model wrote it
   grd polish status
 
 Finish
@@ -65,7 +81,13 @@ Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
     review.rounds    default 3
+    builder.model    the model writing the code; grd warns when the reviewer looks the same
     redfirst.required  default true
+    check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
+    check.lint       the lint command, optional
+    check.typecheck  the typecheck command, optional
+    check.none       "<why>" for a repo with no checks at all; shown in the PR body
+    deps.timeoutMs   registry lookup timeout, default 8000
     ui.baseUrl       where the dev server answers, like http://localhost:3000
     ui.sizes         WIDTHxHEIGHT list; default phone, tablet, laptop, desktop
     ui.storageState  a Playwright storage file for logged-in pages
@@ -111,16 +133,34 @@ async function main(argv) {
   return await handler(root, rest);
 }
 
-const sub = (name, table) => async (root, argv) => {
+// A command with subcommands. With a default, `grd deps` means `grd deps run`.
+const sub = (name, table, dflt) => async (root, argv) => {
   const [s, ...rest] = argv;
+  if (dflt && (s === undefined || !(s in table))) return await table[dflt](root, argv);
   const h = table[s];
   if (!h) fail(`grd ${name} ${Object.keys(table).join('|')}`);
   return await h(root, rest);
 };
 
+function printRound(round, builder) {
+  print(`round ${round.n} (${reviewerLabel(round.reviewer)}): ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
+  for (const f of round.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
+  if (round.findings.items.length) print(`triage every one in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`)`);
+  const w = sameModelWarning(round.reviewer, builder);
+  if (w) print(`warning: ${w}`);
+}
+
+function printPass(p, builder) {
+  print(`pass ${p.n} (${reviewerLabel(p.judge)}): ${p.findings.none ? 'NO FINDINGS' : `${p.findings.items.length} finding(s)`}`);
+  for (const f of p.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
+  if (p.findings.items.length) print(`triage every one in ${path.join(p.dir, 'triage.md')}`);
+  const w = sameModelWarning(p.judge, builder);
+  if (w) print(`warning: ${w}`);
+}
+
 const COMMANDS = {
   init(root, argv) {
-    const a = parseArgs(argv);
+    const a = parseArgs(argv, ['light']);
     const slug = a._[0];
     if (!slug || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(slug)) fail('give a slug: lowercase words joined by hyphens, like invoice-export');
     ensureExcluded(root);
@@ -129,10 +169,11 @@ const COMMANDS = {
     fs.mkdirSync(dir, { recursive: true });
     if (isNew) {
       fs.writeFileSync(planPath(dir), PLAN_TEMPLATE(a.flags.title || slug));
-      writeState(dir, { slug, created: nowIso() });
-    }
+      writeState(dir, { slug, created: nowIso(), light: !!a.flags.light });
+    } else if (a.flags.light) writeState(dir, { ...readState(dir), light: true });
     fs.writeFileSync(path.join(gdDir(root), 'current'), slug + '\n');
-    print(isNew ? `started ${slug}. Write the plan: ${planPath(dir)}` : `switched to ${slug}`);
+    const light = readState(dir).light ? ' (light mode: no plan pre-mortem, no polish passes, one review round)' : '';
+    print(isNew ? `started ${slug}${light}. Write the plan: ${planPath(dir)}` : `switched to ${slug}${light}`);
   },
 
   plan: sub('plan', {
@@ -155,10 +196,15 @@ const COMMANDS = {
       const errors = checkPlan(plan);
       if (errors.length) fail(`fix the plan first (grd plan check):\n  ${errors.join('\n  ')}`);
       const pr = prFromPlan(plan, a._[0]);
+      const state = readState(dir);
+      if (!state.light) {
+        const p = planReviewProblem(dir, readConfig(root).review.rounds);
+        if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
+      }
       const base = a.flags.base || defaultBaseRef(root);
       git(root, ['rev-parse', '--verify', base]);
-      writeState(dir, { ...readState(dir), pr: pr.id, base, prStarted: nowIso() });
-      print(`${pr.id}: ${pr.title}\nbase ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}`);
+      writeState(dir, { ...state, pr: pr.id, base, prStarted: nowIso() });
+      print(`${pr.id}: ${pr.title}\nbase ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}${pr.api ? `\napi ${pr.api}` : ''}${state.light ? '\nlight mode' : ''}`);
     },
   }),
 
@@ -168,10 +214,15 @@ const COMMANDS = {
     const state = readState(dir);
     const plan = readPlan(dir);
     const planErrors = checkPlan(plan);
-    print(`feature ${slug}: ${plan.title}`);
+    print(`feature ${slug}: ${plan.title}${state.light ? ' (light mode)' : ''}`);
     if (planErrors.length) {
       print(`plan: ${planErrors.length} problem(s), first: ${planErrors[0]}`);
       return print('next: finish the plan, then `grd plan check`');
+    }
+    if (!state.light) {
+      const planReview = reviewState(null, dir, 'plan', config.review.rounds);
+      print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
+      if (!planReview.done && !state.pr) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
     }
     const open = listInvestigations(dir).filter((i) => !i.closed);
     for (const i of open) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
@@ -179,15 +230,22 @@ const COMMANDS = {
     const guesses = decisions.filter((d) => d.confidence === 'guess');
     if (decisions.length) print(`decisions ${decisions.length}, guesses ${guesses.length}, due a grade ${dueGuesses(decisions, config.guessReviewDays).length}`);
     if (!state.pr) return print(`next: \`grd pr start ${plan.prs[0].id}\``);
-    const { pr, asks } = prContext(root, dir);
+    const { pr, asks, base } = prContext(root, dir);
     const proven = asks.filter((a) => {
       const r = readEvidence(dir, a.id);
       return r && r.exit === 0 && !r.dirty && r.cmd === a.proof && !staleReason(root, r.sha);
     });
     print(`${pr.id} ${pr.title}: ${proven.length}/${asks.length} asks proven`);
-    const review = reviewState(root, dir, pr.id, config.review.rounds);
+    const check = checkProblem(root, dir, pr.id, config);
+    print(`check (unit, lint, typecheck): ${check || 'ok'}`);
+    const deps = depsState(root, dir, pr.id, base);
+    if (deps.deps.length) print(`new dependencies: ${deps.deps.length}, ${deps.problems.length ? `${deps.problems.length} not verified` : 'all verified or acknowledged'}`);
+    const scan = scanState(root, dir, base);
+    if (scan.hits.length) print(`secret scan: ${scan.open.length} open hit(s), ${scan.marked.length} marked as not secrets`);
+    const review = reviewState(root, dir, pr.id, state.light ? 1 : config.review.rounds);
     print(`review: ${review.rounds.length} round(s), ${review.done ? 'done' : review.blocker}`);
     const ev = evaluate(root, dir);
+    for (const w of ev.warnings) print(`warning: ${w}`);
     print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `grd finish`');
   },
 
@@ -324,28 +382,89 @@ const COMMANDS = {
         return print(`plan review round ${r.n}: ${r.ask}`);
       }
       const { pr, asks, base } = prContext(root, dir);
-      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks });
-      print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}`);
+      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api });
+      print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
     },
     run(root, argv) {
       const a = parseArgs(argv, ['plan']);
       const { dir } = currentFeature(root);
+      const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const round = runReviewer(dir, scope, readConfig(root).review.command, root);
-      print(`round ${round.n}: ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
-      for (const f of round.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
-      if (round.findings.items.length) print(`triage every one in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`)`);
+      const round = runReviewer(dir, scope, config.review.command, root);
+      printRound(round, config.builder.model);
+    },
+    record(root, argv) {
+      const a = parseArgs(argv, ['plan']);
+      const { dir } = currentFeature(root);
+      const config = readConfig(root);
+      const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
+      const round = recordReviewer(dir, scope, a.flags.model);
+      printRound(round, a.flags.builder || config.builder.model);
     },
     status(root, argv) {
       const a = parseArgs(argv, ['plan']);
       const { dir } = currentFeature(root);
+      const state = readState(dir);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const s = reviewState(a.flags.plan ? null : root, dir, scope, readConfig(root).review.rounds);
+      const s = reviewState(a.flags.plan ? null : root, dir, scope, state.light && !a.flags.plan ? 1 : readConfig(root).review.rounds);
       if (!s.rounds.length) return print('no rounds yet');
-      for (const r of s.rounds) print(`round ${r.n}: ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
+      for (const r of s.rounds) print(`round ${r.n} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       print(s.done ? 'review done' : `review not done: ${s.blocker}`);
     },
   }),
+
+  check(root) {
+    const { dir } = currentFeature(root);
+    const { pr } = prContext(root, dir);
+    const { rec, results } = runChecks(root, dir, pr.id, readConfig(root));
+    for (const r of results) {
+      print(`${r.kind}: \`${r.cmd}\` exit ${r.exit} (${r.seconds}s)`);
+      if (r.exit !== 0) print(r.tail);
+    }
+    print(`${rec.ok ? 'checks ok' : 'checks FAILED'} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+    if (!rec.ok) process.exitCode = 1;
+  },
+
+  deps: sub('deps', {
+    async run(root) {
+      const { dir } = currentFeature(root);
+      const { pr, base } = prContext(root, dir);
+      const rec = await verifyDeps(root, dir, pr.id, base, { timeoutMs: readConfig(root).deps.timeoutMs });
+      if (!rec.deps.length) return print(`no new dependencies since ${base}`);
+      for (const d of rec.deps) print(`${d.status === 'found' ? 'found    ' : d.status === 'missing' ? 'MISSING  ' : 'UNCHECKED'} ${d.registry}:${d.name} (${d.manifest}): ${d.detail}`);
+      const s = depsState(root, dir, pr.id, base);
+      for (const p of s.problems) print(`  ${p}`);
+      if (s.problems.length) process.exitCode = 1;
+    },
+    ack(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      ackDep(dir, a._[0], a.flags.why);
+      print(`${a._[0]} acknowledged; the PR body will show it as not verified, with your reason`);
+    },
+  }, 'run'),
+
+  scan: sub('scan', {
+    run(root) {
+      const { dir } = currentFeature(root);
+      const { base } = prContext(root, dir);
+      const s = scanState(root, dir, base);
+      if (!s.hits.length) return print(`secret scan: no hits in the diff against ${base}`);
+      for (const h of s.open) print(`HIT      ${describeHit(h)}`);
+      for (const h of s.marked) print(`allowed  ${describeHit(h)} (${h.why})`);
+      if (s.open.length) {
+        print('remove each secret and rewrite the commit, or mark a false positive: `grd scan allow <id> --why "<why it is not a secret>"`');
+        process.exitCode = 1;
+      }
+    },
+    allow(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const { base } = prContext(root, dir);
+      const hit = allowSecret(dir, scanState(root, dir, base).hits, a._[0], a.flags.why);
+      print(`${hit.id} marked as not a secret (${hit.file}, ${hit.kind}); the PR body will say so, with your reason`);
+    },
+  }, 'run'),
 
   browsers() {
     installBrowsers();
@@ -409,16 +528,20 @@ const COMMANDS = {
     run(root) {
       const { dir } = currentFeature(root);
       const { pr } = prContext(root, dir);
-      const p = runPolishJudge(dir, pr.id, readConfig(root).polish.command, root);
-      print(`pass ${p.n}: ${p.findings.none ? 'NO FINDINGS' : `${p.findings.items.length} finding(s)`}`);
-      for (const f of p.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
-      if (p.findings.items.length) print(`triage every one in ${path.join(p.dir, 'triage.md')}`);
+      const config = readConfig(root);
+      printPass(runPolishJudge(dir, pr.id, config.polish.command, root), config.builder.model);
+    },
+    record(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const { pr } = prContext(root, dir);
+      printPass(recordJudge(dir, pr.id, a.flags.model), a.flags.builder || readConfig(root).builder.model);
     },
     status(root) {
       const { dir } = currentFeature(root);
-      const { pr } = prContext(root, dir);
+      const { pr, light } = prContext(root, dir);
       const config = readConfig(root);
-      const s = polishState(root, dir, pr, config.polish.passes, parseSizes(config.ui.sizes));
+      const s = polishState(root, dir, pr, light ? 0 : config.polish.passes, parseSizes(config.ui.sizes));
       for (const p of s.passes) print(`pass ${p.n}: ${p.shots ? `${p.shots.counts.errors} errors, ${p.shots.counts.warnings} warnings` : 'no screens'}; ${!p.findings ? 'waiting for the judge' : p.findings.none ? 'no findings' : `${p.findings.items.length} finding(s), ${p.triage.length} triaged`}`);
       if (s.final) print(`final: ${s.final.counts.errors} errors, ${s.final.counts.warnings} warnings at ${short(s.final.sha)}`);
       for (const e of s.errors) print(`  ${e}`);

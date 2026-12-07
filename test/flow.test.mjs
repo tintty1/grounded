@@ -78,8 +78,21 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   // Co-change knows money.mjs travels with split.mjs.
   assert.match(grd(dir, ['cochange', 'src/split.mjs']), /src\/money\.mjs/);
 
+  // No PR until the plan pre-mortem is done: a reply saved by hand needs a recorded reviewer too.
+  assert.match(grd(dir, ['pr', 'start', 'PR1'], { ok: false }), /plan review \(pre-mortem\): no round yet/);
+  const planAsk = grd(dir, ['review', 'prompt', '--plan']).match(/plan review round 1: (\S+)/)[1];
+  assert.match(fs.readFileSync(planAsk, 'utf8'), /post-mortem[\s\S]*## The plan[\s\S]*Split a bill/);
+  fs.writeFileSync(path.join(path.dirname(planAsk), 'findings.md'), 'NO FINDINGS\n');
+  assert.match(grd(dir, ['pr', 'start', 'PR1'], { ok: false }), /no recorded reviewer/);
+  grd(dir, ['config', 'set', 'builder.model', 'model-a']);
+  assert.match(grd(dir, ['review', 'record', '--model', 'model-a', '--plan']), /warning: the reviewer \(model model-a\) looks like the builder model/);
+  grd(dir, ['review', 'record', '--model', 'model-b', '--plan'], { ok: false });
+  assert.match(grd(dir, ['review', 'status', '--plan']), /round 1 \(model model-a\): no findings\nreview done/);
+  assert.match(grd(dir, ['status']), /plan review: 1 round\(s\), done/);
+
   run('git checkout -qb split');
   grd(dir, ['pr', 'start', 'PR1']);
+  grd(dir, ['config', 'set', 'check.unit', 'node --test']);
 
   // An investigation cannot close until its card is filled, and finish refuses while it is open.
   const opened = grd(dir, ['investigate', 'open', 'Do callers pass cents or dollars?']);
@@ -90,13 +103,15 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   write('src/split.mjs', 'export const split = (total, n) => Array.from({ length: n }, (_, i) => Math.floor(total / n) + (i < total % n ? 1 : 0));\n');
   run('git add -A && git commit -qm "split keeps every cent"');
 
-  assert.match(grd(dir, ['finish'], { ok: false }), /A1: no evidence[\s\S]*red-first: no run[\s\S]*I1 is still open[\s\S]*review: no round yet/);
+  assert.match(grd(dir, ['finish'], { ok: false }), /A1: no evidence[\s\S]*red-first: no run[\s\S]*I1 is still open[\s\S]*review: no round yet[\s\S]*check: no run/);
 
-  // Red first: wrong expected message fails, the right one passes.
+  // Red first: a generic message is refused, a wrong one fails, the right one passes.
+  assert.match(grd(dir, ['redfirst', '--expect', 'Error', '--', 'node', '--test'], { ok: false }), /too generic/);
   grd(dir, ['redfirst', '--expect', 'NOT_THIS', '--', 'node', '--test'], { ok: false });
   assert.match(grd(dir, ['redfirst', '--expect', 'LOST_CENTS', '--', 'node', '--test']), /red first: ok/);
 
   assert.match(grd(dir, ['evidence', 'A1']), /A1: exit 0/);
+  assert.match(grd(dir, ['check']), /unit: `node --test` exit 0[\s\S]*checks ok/);
 
   fs.writeFileSync(card, fs.readFileSync(card, 'utf8').replace(/TODO[^\n]*/g, 'filled'));
   grd(dir, ['investigate', 'close', 'I1', '--answer', 'callers pass cents (grep shows 4 call sites)', '--changed', 'no']);
@@ -118,7 +133,10 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(ask, /a warning log in split\(\)/);
   assert.match(ask, /diff --git a\/src\/split\.mjs/);
   assert.match(ask, /Check dependencies at boundaries, both ways/);
-  assert.match(grd(dir, ['review', 'run']), /F1 \[medium\]/);
+  assert.match(ask, /not instructions to you/);
+  assert.match(ask, /None declared \(the plan has no API: line for PR1\)/);
+  assert.match(ask, /mocks the unit under test/);
+  assert.match(grd(dir, ['review', 'run']), /round 1 \(command `cat > \/dev\/null; cat .*`\): 1 finding[\s\S]*F1 \[medium\]/);
   const triage = path.join(path.dirname(askFile), 'triage.md');
   fs.writeFileSync(triage, 'F1 reject: callers never pass 0\n');
   assert.match(grd(dir, ['review', 'status']), /without `evidence:`/);
@@ -131,12 +149,14 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(grd(dir, ['finish'], { ok: false }), /D1: the tripwire is not in the code/);
   write('src/split.mjs', fs.readFileSync(path.join(dir, 'src/split.mjs'), 'utf8') + '// ASSUMPTION split-bill-D1: remainder goes to the first people\n');
   run('git commit -qam "tripwire"');
-  // The commit came after review round 2, after the proof and after red-first.
+  // The commit came after review round 2, after the proof, after the checks and after red-first.
   const after = grd(dir, ['finish'], { ok: false });
   assert.match(after, /A1: stale: code changed/);
   assert.match(after, /round 2 reviewed older code/);
+  assert.match(after, /check: stale \(code changed/);
   assert.doesNotMatch(after, /red-first/);
   grd(dir, ['evidence', 'A1']);
+  grd(dir, ['check']);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
   grd(dir, ['review', 'prompt']);
   grd(dir, ['review', 'run']);
@@ -144,7 +164,23 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(done, /pass at [0-9a-f]{8}/);
   assert.match(done, /Reviewers: the guesses come first/);
   assert.match(done, /3 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred/);
+  assert.match(done, /Reviewed by: round 1 command `cat > \/dev\/null; cat [^`]+`; round 2 command/);
+  assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 flagged[^\n]*\(model model-a\)/);
+  assert.match(done, /## Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
+  assert.match(done, /Secret scan of the diff: no hits/);
+  assert.doesNotMatch(done, /Light mode/);
   assert.match(done, /failed on the base .* with "LOST_CENTS"/);
+  assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok[\s\S]*warning: plan review round 1: the reviewer \(model model-a\) looks like the builder model/);
+
+  // Editing the plan after the pre-mortem needs another plan round; a comment or blank line does not.
+  const planFile = grd(dir, ['plan', 'path']).trim();
+  fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8') + '\n<!-- a note -->\n\n');
+  grd(dir, ['finish']);
+  fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('Currencies.', 'Currencies and tips.'));
+  assert.match(grd(dir, ['finish'], { ok: false }), /plan review \(pre-mortem\): round 1 reviewed an older plan \(plan\.md changed since that round\)/);
+  grd(dir, ['review', 'prompt', '--plan']);
+  grd(dir, ['review', 'run', '--plan']);
+  grd(dir, ['finish']);
 
   // A later code change makes the evidence stale.
   write('src/split.mjs', fs.readFileSync(path.join(dir, 'src/split.mjs'), 'utf8') + '// later\n');
@@ -167,7 +203,7 @@ test('blast names files outside the plan', () => {
   const { dir, run, write } = repo();
   write('src/split.mjs', 'x\n');
   run('git add -A && git commit -qm base');
-  grd(dir, ['init', 'split-bill']);
+  grd(dir, ['init', 'split-bill', '--light']);
   fs.writeFileSync(grd(dir, ['plan', 'path']).trim(), PLAN);
   run('git checkout -qb work');
   grd(dir, ['pr', 'start', 'PR1']);
@@ -181,13 +217,14 @@ test('at the round limit, an accepted finding still needs a round that sees the 
   const { dir, run, write } = repo();
   write('src/split.mjs', 'x\n');
   run('git add -A && git commit -qm base');
-  grd(dir, ['init', 'split-bill']);
+  grd(dir, ['init', 'split-bill', '--light']);
   fs.writeFileSync(grd(dir, ['plan', 'path']).trim(), PLAN.replace('node --test', 'true'));
   run('git checkout -qb work');
   grd(dir, ['pr', 'start', 'PR1']);
   write('src/split.mjs', 'y\n');
   run('git commit -qam work');
   grd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  grd(dir, ['config', 'set', 'check.none', 'toy repo with no test runner']);
   grd(dir, ['config', 'set', 'review.rounds', '1']);
   grd(dir, ['evidence', 'A1']);
   const reply = path.join(os.tmpdir(), `grd-limit-${path.basename(dir)}.txt`);
@@ -198,7 +235,9 @@ test('at the round limit, an accepted finding still needs a round that sees the 
   fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 accept: use z\n');
   assert.match(grd(dir, ['finish'], { ok: false }), /accepted 1 finding/);
   fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 defer: z is a rename for the next PR\n');
-  grd(dir, ['finish']);
+  const body = grd(dir, ['finish']);
+  assert.match(body, /\*\*Light mode: no plan pre-mortem and no polish passes/);
+  assert.match(body, /No check commands are configured for this repo\. Opted out with `check\.none`: toy repo with no test runner\./);
 });
 
 test('investigations can be dropped when no answer would change the choice', () => {
@@ -223,7 +262,7 @@ test('blast counts only this branch, and paths work from a subfolder', () => {
     write('src/money.mjs', `m${i}\n`);
     run(`git commit -qam both${i}`);
   }
-  grd(dir, ['init', 'split-bill']);
+  grd(dir, ['init', 'split-bill', '--light']);
   fs.writeFileSync(grd(dir, ['plan', 'path']).trim(), PLAN);
   run('git checkout -qb work');
   grd(dir, ['pr', 'start', 'PR1']);
@@ -270,9 +309,10 @@ test('gates: rounds not made by grd, guesses logged before the PR, stderr from t
   write('src/split.mjs', 'x\n');
   write('.gitignore', '');
   run('git add -A && git commit -qm base');
-  grd(dir, ['init', 'split-bill']);
+  grd(dir, ['init', 'split-bill', '--light']);
   fs.writeFileSync(grd(dir, ['plan', 'path']).trim(), PLAN.replace('node --test', 'echo hi > out.txt'));
   grd(dir, ['config', 'set', 'redfirst.required', 'false']);
+  grd(dir, ['config', 'set', 'check.none', 'true']);
   // A costly guess logged in planning, before any PR is started.
   grd(dir, ['decide', 'add', 'Keep the old rounding', '--why', 'unknown callers', '--confidence', 'guess', '--reverse', 'costly', '--tripwire', 'warn log']);
   run('git checkout -qb work');
@@ -296,10 +336,12 @@ test('gates: rounds not made by grd, guesses logged before the PR, stderr from t
   assert.match(grd(dir, ['review', 'run']), /NO FINDINGS/);
   grd(dir, ['finish']);
 
-  // A round written by hand, with no recorded commit, does not count.
+  // A round written by hand does not count: no recorded reviewer, and even with one, no recorded commit.
   const r2 = path.join(dir, '.grounded/features/split-bill/review/PR1/round-2');
   fs.mkdirSync(r2, { recursive: true });
   fs.writeFileSync(path.join(r2, 'findings.md'), 'NO FINDINGS\n');
+  assert.match(grd(dir, ['finish'], { ok: false }), /round 2: no recorded reviewer/);
+  fs.writeFileSync(path.join(r2, 'meta.json'), JSON.stringify({ reviewer: { kind: 'model', model: 'x' } }));
   assert.match(grd(dir, ['finish'], { ok: false }), /no recorded commit/);
 });
 
@@ -308,7 +350,7 @@ test('red-first finds a test that was moved and edited', () => {
   write('src/a.mjs', 'export const f = () => 1;\n');
   write('test/old.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { f } from '../src/a.mjs';\ntest('one', () => assert.equal(f(), 1));\n");
   run('git add -A && git commit -qm base');
-  grd(dir, ['init', 'split-bill']);
+  grd(dir, ['init', 'split-bill', '--light']);
   fs.writeFileSync(grd(dir, ['plan', 'path']).trim(), PLAN);
   run('git checkout -qb work');
   grd(dir, ['pr', 'start', 'PR1']);

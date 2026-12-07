@@ -11,7 +11,21 @@ One feature, a few small PRs, and nothing claimed without evidence. This is the 
 
 The steps scale with the repo. In a young repo with little history, `grd cochange` and `grd blast` have less to say and investigations are rare; the plan, the proofs, red-first, review and finish stay the same.
 
-`grd` measures, records and refuses. You decide. Never hand-edit files under `.grounded/` that `grd` writes (evidence, redfirst, index.json, state.json); you write `plan.md`, investigation cards, `triage.md`, and a subagent reviewer's reply saved verbatim as `findings.md`.
+`grd` measures, records and refuses. You decide. Never hand-edit files under `.grounded/` that `grd` writes (evidence, redfirst, check, deps, meta.json, state.json); you write `plan.md`, investigation cards, `triage.md`, and a subagent reviewer's reply saved verbatim as `findings.md`.
+
+## Full or light
+
+Two tiers. Pick one at `grd init` and say which in your first message to the owner.
+
+- **Full** (the default): plan with a pre-mortem by another model, investigations, red-first, proofs, checks, scans, polish passes for screens, review up to `review.rounds`, finish.
+- **Light** (`grd init <slug> --light`): no pre-mortem, no polish passes, one review round. Red-first, proofs, `grd check`, `grd deps`, `grd scan`, final screens for a PR with a `UI:` line, and finish stay. The PR body says the feature ran in light mode.
+
+Choose light when all of these hold: the change fits in one or two PRs, you can name the files it touches before you start, and no decision is costly to reverse (no migration, no new event or public contract, no new dependency on a service). Choose full when any of them fails, when the brief is loose, or when the area is one you do not know: the pre-mortem and the polish passes are where those mistakes get caught. When unsure, full.
+
+## Setup, once per repo
+
+- `grd config set check.unit "<unit test command>"`, and `check.lint`, `check.typecheck` when the repo has them. Only the fast ones: the integration and e2e suites stay in CI. A repo with none: `grd config set check.none "<why>"`, which the PR body shows. `grd finish` refuses without one or the other.
+- `grd config set review.command "<cmd>"` for a reviewer on another model, or leave it unset and use a subagent (see `grounded-review`). `grd config set builder.model <your model id>` so grd can warn when the reviewer looks like you.
 
 ## Stance
 
@@ -35,25 +49,27 @@ The steps scale with the repo. In a young repo with little history, `grd cochang
    - **Asks**: each a spec with a `Proof:` command whose exit code decides it (a test file, a script, a curl with a check). Proofs run from the repo root. A proof that would pass while the feature is broken is not a proof.
    - **Riskiest unknown**: one sentence, the 2-3 questions that decide the approach, and what changes when an answer is no.
    - **Must not break**: the one behavior that ruins the feature if it breaks, and the ask whose proof guards it ("guarded by A2"). `grd plan check` refuses it without one.
-   - **PRs**: small, each with its asks and expected files. PR1 is a thin end-to-end slice through the least understood area, behind a flag if needed, not a horizontal layer. A PR that changes screens gets a `UI:` line with the pages to check (`UI: /billing, /billing/new`, or `UI: steps:<file.json>` for a flow). Backend-only PRs have none.
+   - **PRs**: small, each with its asks and expected files. PR1 is a thin end-to-end slice through the least understood area, behind a flag if needed, not a horizontal layer. A PR that changes screens gets a `UI:` line with the pages to check (`UI: /billing, /billing/new`, or `UI: steps:<file.json>` for a flow). Backend-only PRs have none. A PR that changes a contract (a public API, an exported function, a CLI flag, an HTTP or event payload, a config key) gets an `API:` line that says what changes; the reviewer compares it with the diff, and without the line every contract change is a finding.
    - **Out of scope.**
-5. `grd plan check` until it passes. It is strict on format: items are `- A<n>: ...` and `- PR<n>: ...`, each ask has one indented `Proof:` line, each PR has at most one `Asks:`, `Files:` and `UI:` line, and a field starting with `TODO:` is still a placeholder.
-6. Pre-mortem: `grd review prompt --plan`, then run the reviewer (see `grounded-review`). Triage, change the plan, repeat until NO FINDINGS or two rounds.
+5. `grd plan check` until it passes. It is strict on format: items are `- A<n>: ...` and `- PR<n>: ...`, each ask has one indented `Proof:` line, each PR has at most one `Asks:`, `Files:`, `UI:` and `API:` line, and a field starting with `TODO:` is still a placeholder.
+6. Pre-mortem (full tier): `grd review prompt --plan`, then run the reviewer and record it (see `grounded-review`). Triage, change the plan, repeat until `grd review status --plan` says done. `grd pr start` refuses before that. The round pins the plan text: a later edit to `plan.md` (anything but comments and blank lines) needs one more plan round before `grd finish` passes, so settle the plan here.
 7. Riskiest unknown first: if it cannot be answered by reading, run the `grounded-investigate` skill on it now. A spike branch answers a question and is thrown away; write the question before you start it.
-8. Send the owner the plan in at most 10 lines: goal, PRs with one line each, riskiest unknown and its answer, open guesses. When they are here, wait for a go on a plan with costly guesses.
+8. Send the owner the plan in at most 10 lines: tier (full or light), goal, PRs with one line each, riskiest unknown and its answer, open guesses. When they are here, wait for a go on a plan with costly guesses.
 
 ## Stage 1. Each PR
 
 1. Branch (`git checkout -b <slug>/pr1` from the right base) and `grd pr start PR<n>`. The base defaults to main, master or develop; for a PR stacked on the previous one, pass `--base <previous branch>` every time.
 2. Before changing any code you do not understand, run `grounded-investigate` on the decision it forces. Do not guess inline.
-3. Write the tests first, with an assertion message that names the behavior (`LOST_CENTS`, `EXPIRED_TOKEN_ACCEPTED`). Then the code. Commit.
-4. `grd redfirst --expect "<that message>" -- <test command>`: the new tests must fail on the base for the stated reason and pass on HEAD. If they pass on the base, they do not test the change: fix the tests.
+3. Write the tests first, with an assertion message that names the behavior (`LOST_CENTS`, `EXPIRED_TOKEN_ACCEPTED`). Then the code. Commit. Test the behavior, not the implementation: no mocking of the unit under test, no asserting which internal function was called; the reviewer looks for both.
+4. `grd redfirst --expect "<that message>" -- <test command>`: the new tests must fail on the base for the stated reason and pass on HEAD. If they pass on the base, they do not test the change: fix the tests. Pick a message only your new assertion prints (like `LOST_CENTS`). A generic message (`Error`, `failed`) is refused: it would match an import error too. Tests you add or edit later must be shown red as well: run it again, it picks up every changed test file.
 5. `grd evidence A<n>` for each ask of this PR, on committed code. Any later commit makes the evidence stale: run the proofs again after the last code change, before `grd finish`. Red-first stays good unless its tests change.
-6. `grd blast`. A file outside the plan is a finding about your understanding: either the plan was wrong (update it and say why) or the change leaked (revert it). Untouched frequent partners: check each one, and say in a decision why it needs no change.
-7. If the PR has a `UI:` line: run the `grounded-polish` skill (polish passes judged by a different model on the screenshots, then `grd shots --final`).
-8. Review with the `grounded-review` skill until it says done.
-9. `grd finish`. It refuses with a list: fix each, never work around one. When it passes it prints the PR body and saves it under `.grounded/features/<slug>/`.
-10. Report to the owner: the PR body path, the guesses that need their eye, what is left. Then the next PR.
+6. `grd check`: the repo's unit tests, lint and typecheck at HEAD. Stale after any commit, like the proofs. A failure in code you did not touch is still yours to explain: fix it, or log a decision and tell the owner.
+7. `grd deps` when you added a dependency: every new name in `package.json`, `requirements*.txt`, `pyproject.toml`, `go.mod` or `Cargo.toml` is looked up on its registry. A missing one usually means the name is invented: check the registry page before anything else. Offline, or a private package: `grd deps ack <registry>:<name> --why "<how you know it is real>"`; the PR body shows it as not verified with your reason. `grd scan` for secrets in the diff: remove a real one and rewrite the commit; mark a false positive with `grd scan allow <id> --why "..."`.
+8. `grd blast`. A file outside the plan is a finding about your understanding: either the plan was wrong (update it and say why; in the full tier that needs one more plan round) or the change leaked (revert it). Untouched frequent partners: check each one, and say in a decision why it needs no change.
+9. If the PR has a `UI:` line: run the `grounded-polish` skill (polish passes judged by a different model on the screenshots, then `grd shots --final`; light tier: only the final screens).
+10. Review with the `grounded-review` skill until it says done (light tier: one round).
+11. `grd finish`. It refuses with a list: fix each, never work around one. When it passes it prints the PR body and saves it under `.grounded/features/<slug>/`.
+12. Report to the owner: the PR body path, the guesses that need their eye, the dependencies and scan hits you acknowledged, what is left. Then the next PR.
 
 ## Stage 2. After the feature
 
