@@ -62,8 +62,9 @@ Review
   grd review prompt [--plan] [--full]   write the reviewer's prompt for the next round (--plan: the pre-mortem).
                                        From round 2 it holds the changes since the last round; --full: the whole diff
   grd review run [--plan]               pipe it to review.command and save findings.md
-  grd review record --model <id> [--plan]
+  grd review record --model <id> [--plan] [--round <n>]
                                        a subagent reviewed: findings.md is saved, record which model wrote it
+                                       (--round: an earlier round held before reviewers were recorded)
   grd review status [--plan]            rounds, untriaged findings, done or not
 
 Screens (only for a PR with a UI: line in the plan, or when you ask)
@@ -402,7 +403,7 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const round = recordReviewer(dir, scope, a.flags.model);
+      const round = recordReviewer(dir, scope, a.flags.model, a.flags.round);
       printRound(round, a.flags.builder || config.builder.model);
     },
     status(root, argv) {

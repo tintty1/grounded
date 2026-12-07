@@ -167,3 +167,15 @@ test('past the round limit the blocker asks to tell the owner', () => {
   r2.triage('F2 accept: fix again\n');
   assert.match(grd(dir, ['review', 'status']), /This is round 2 of a 1-round limit: before another round, tell the owner/);
 });
+
+test('--round backfills an earlier round that has findings but no recorded reviewer', () => {
+  const { dir, run, write, round } = setup();
+  const r1 = round('### F1 [medium] y should be z\nsrc/split.mjs:1\nUse z.\n');
+  r1.triage('F1 accept: use z\n');
+  write('src/split.mjs', 'z\n');
+  run('git commit -qam fix');
+  round('NO FINDINGS\n');
+  // Both rounds came from review.command, so round 1 is already recorded; a missing round is named.
+  assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '9'], { ok: false }), /no round 9: rounds are 1, 2/);
+  assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '1'], { ok: false }), /round 1 already has a recorded reviewer/);
+});
