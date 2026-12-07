@@ -59,7 +59,8 @@ Proof
   grd scan allow <id> --why "..."       mark a hit as not a secret (a fixture, a public key)
 
 Review
-  grd review prompt [--plan]            write the reviewer's prompt for the next round (--plan: the pre-mortem)
+  grd review prompt [--plan] [--full]   write the reviewer's prompt for the next round (--plan: the pre-mortem).
+                                       From round 2 it holds the changes since the last round; --full: the whole diff
   grd review run [--plan]               pipe it to review.command and save findings.md
   grd review record --model <id> [--plan]
                                        a subagent reviewed: findings.md is saved, record which model wrote it
@@ -81,6 +82,8 @@ Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
     review.rounds    default 3
+    review.stopAt    high|medium|low, default medium: a round with no finding at or above it ends the review
+                     once its findings are deferred or rejected
     builder.model    the model writing the code; grd warns when the reviewer looks the same
     redfirst.required  default true
     check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
@@ -198,7 +201,7 @@ const COMMANDS = {
       const pr = prFromPlan(plan, a._[0]);
       const state = readState(dir);
       if (!state.light) {
-        const p = planReviewProblem(dir, readConfig(root).review.rounds);
+        const p = planReviewProblem(dir, readConfig(root).review.rounds, readConfig(root).review.stopAt);
         if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
       }
       const base = a.flags.base || defaultBaseRef(root);
@@ -220,7 +223,7 @@ const COMMANDS = {
       return print('next: finish the plan, then `grd plan check`');
     }
     if (!state.light) {
-      const planReview = reviewState(null, dir, 'plan', config.review.rounds);
+      const planReview = reviewState(null, dir, 'plan', config.review.rounds, config.review.stopAt);
       print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
       if (!planReview.done && !state.pr) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
     }
@@ -242,7 +245,7 @@ const COMMANDS = {
     if (deps.deps.length) print(`new dependencies: ${deps.deps.length}, ${deps.problems.length ? `${deps.problems.length} not verified` : 'all verified or acknowledged'}`);
     const scan = scanState(root, dir, base);
     if (scan.hits.length) print(`secret scan: ${scan.open.length} open hit(s), ${scan.marked.length} marked as not secrets`);
-    const review = reviewState(root, dir, pr.id, state.light ? 1 : config.review.rounds);
+    const review = reviewState(root, dir, pr.id, state.light ? 1 : config.review.rounds, config.review.stopAt);
     print(`review: ${review.rounds.length} round(s), ${review.done ? 'done' : review.blocker}`);
     const ev = evaluate(root, dir);
     for (const w of ev.warnings) print(`warning: ${w}`);
@@ -375,14 +378,15 @@ const COMMANDS = {
 
   review: sub('review', {
     prompt(root, argv) {
-      const a = parseArgs(argv, ['plan']);
+      const a = parseArgs(argv, ['plan', 'full']);
       const { dir } = currentFeature(root);
+      const threat = readPlan(dir).sections['Threat model'] || '';
       if (a.flags.plan) {
-        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true });
+        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat });
         return print(`plan review round ${r.n}: ${r.ask}`);
       }
       const { pr, asks, base } = prContext(root, dir);
-      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api });
+      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full });
       print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
     },
     run(root, argv) {
@@ -406,7 +410,8 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const state = readState(dir);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const s = reviewState(a.flags.plan ? null : root, dir, scope, state.light && !a.flags.plan ? 1 : readConfig(root).review.rounds);
+      const config = readConfig(root);
+      const s = reviewState(a.flags.plan ? null : root, dir, scope, state.light && !a.flags.plan ? 1 : config.review.rounds, config.review.stopAt);
       if (!s.rounds.length) return print('no rounds yet');
       for (const r of s.rounds) print(`round ${r.n} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       print(s.done ? 'review done' : `review not done: ${s.blocker}`);
