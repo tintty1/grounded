@@ -1,5 +1,5 @@
 // Review rounds that end: findings count only with a run, lows need no triage, round 2 on checks the fixes, the round
-// limit is final except for a high, and a plan review of two rounds at most.
+// limit is final except for a high, the premise gate, and a plan review of two rounds at most.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -194,6 +194,21 @@ test('the round limit is final: an accepted medium is noted, a high still gets i
   assert.match(grd(h.dir, ['review', 'status']), /F1 is high: commit the fixes, then run a fix-check round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
   h.round('NO FINDINGS\n');
   assert.match(grd(h.dir, ['review', 'status']), /review done/);
+});
+
+test('premise gate: the same ask drawing accepted findings twice blocks a third round until it is narrowed or argued', () => {
+  const { dir, round, commit } = setup();
+  const r1 = round(`### F1 [medium] (A1) the guard misses cfg!\nsrc/split.mjs:1\n${RUN}\nCatch it.\n`);
+  r1.triage('F1 accept: catch cfg!\n');
+  commit('v1\n');
+  const r2 = round(`### F1 [medium] (A1) the guard misses cfg_attr\nsrc/split.mjs:1\n${RUN}\nCatch it too.\n`);
+  r2.triage('F1 accept: catch cfg_attr\n');
+  commit('v2\n');
+  const refused = grd(dir, ['review', 'prompt'], { ok: false });
+  assert.match(refused, /A1 drew accepted findings in rounds 1 and 2: another patch will likely draw a third\. Narrow the ask/);
+  assert.match(grd(dir, ['review', 'status']), /A1 drew accepted findings in rounds 1 and 2/);
+  grd(dir, ['decide', 'add', 'A1 promises what the guard catches in its fixture, not that it cannot be bypassed', '--why', 'insiders are out of scope', '--confidence', 'inferred', '--reverse', 'cheap']);
+  grd(dir, ['review', 'prompt']);
 });
 
 test('--round backfills an earlier round that has findings but no recorded reviewer', () => {
