@@ -1,5 +1,5 @@
-// Review rounds that end: the threat model and severity rubric in the prompt, the stop bar (review.stopAt),
-// delta rounds from round 2, the whole decision table, and the over-limit note.
+// Review rounds that end: the threat model and severity rubric in the prompt, lows that need no triage, delta rounds
+// from round 2, the whole decision table, and a round limit that is final except for a high.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -101,33 +101,42 @@ test('the prompt carries the threat model and the rubric; the plan section repla
   assert.ok(dir);
 });
 
-test('a round with only findings below the bar ends the review once they are deferred', () => {
-  const { dir, round } = setup();
-  const r1 = round('### F1 [low] a variable name is vague\nsrc/split.mjs:1\nRename it.\n\n### F2 [low] a guard script can be bypassed by editing it\nscripts/x:1\nHarden it.\n');
-  // Accepting a low still means a code change that the reviewer must see.
-  r1.triage('F1 accept: rename\nF2 defer: tooling hardening, tracked as A9\n');
-  assert.match(grd(dir, ['review', 'status']), /accepted 1 finding\(s\)[^\n]*deferring them instead ends the review/);
-  r1.triage('F1 defer: rename with the next change to split\nF2 defer: tooling hardening, tracked as A9\n');
-  assert.match(grd(dir, ['review', 'status']), /review done/);
-  // The PR body says why the review stopped.
+const readyToFinish = (dir) => {
   grd(dir, ['config', 'set', 'redfirst.required', 'false']);
   grd(dir, ['config', 'set', 'check.none', 'toy repo']);
   grd(dir, ['evidence', 'A1']);
-  assert.match(grd(dir, ['finish']), /Last round: only findings below the medium bar, each deferred or rejected\./);
+};
+
+test('lows need no triage and become follow-ups; the review ends there', () => {
+  const { dir, round } = setup();
+  round('### F1 [low] a variable name is vague\nsrc/split.mjs:1\nRename it.\n\n### F2 [low] a guard script can be bypassed by editing it\nscripts/x:1\nHarden it.\n');
+  const status = grd(dir, ['review', 'status']);
+  assert.match(status, /follow-ups \(deferred or below the medium bar\): 2/);
+  assert.match(status, /review done/);
+  readyToFinish(dir);
+  const body = grd(dir, ['finish']);
+  assert.match(body, /1 round\(s\): 2 flagged, 0 fixed, 0 rejected with evidence, 0 deferred, 2 below the medium bar\. Stopped because nothing at or above the bar is left open\./);
+  assert.match(body, /Follow-ups \(deferred findings\):\n- round 1 F1 \[low\]: a variable name is vague \(below the medium bar\)/);
 });
 
-test('a medium (or unrated) finding needs another round below the limit; stopAt low keeps lows blocking', () => {
-  const { dir, round } = setup();
+test('a medium (or unrated) finding must be triaged; a deferred one ends the review, an accepted one needs another round', () => {
+  const { dir, run, write, round } = setup();
   const r1 = round('### F1 an unrated finding\nsrc/split.mjs:1\nFix it.\n');
-  r1.triage('F1 defer: later\n');
-  assert.match(grd(dir, ['review', 'status']), /had 1 finding\(s\) at or above medium and the limit is 3 rounds/);
+  assert.match(grd(dir, ['review', 'status']), /F1 is not triaged/);
+  r1.triage('F1 defer: tracked as A9 of the next PR\n');
+  assert.match(grd(dir, ['review', 'status']), /review done/);
+  r1.triage('F1 accept: fix it\n');
+  assert.match(grd(dir, ['review', 'status']), /round 1 accepted 1 finding\(s\) at or above medium: commit the fixes, then run another round/);
+  write('src/split.mjs', 'z\n');
+  run('git commit -qam fix');
+  round('NO FINDINGS\n');
+  assert.match(grd(dir, ['review', 'status']), /review done/);
 
+  // With stopAt low, a low needs triage too.
   const low = setup();
   grd(low.dir, ['config', 'set', 'review.stopAt', 'low']);
-  const l1 = low.round('### F1 [low] nit\nsrc/split.mjs:1\nFix it.\n');
-  l1.triage('F1 defer: later\n');
-  assert.match(grd(low.dir, ['review', 'status']), /at or above low/);
-  assert.ok(dir);
+  low.round('### F1 [low] nit\nsrc/split.mjs:1\nFix it.\n');
+  assert.match(grd(low.dir, ['review', 'status']), /F1 is not triaged/);
 });
 
 test('from round 2 the prompt holds the changes since the last round; --full holds the whole diff', () => {
@@ -156,16 +165,26 @@ test('from round 2 the prompt holds the changes since the last round; --full hol
   assert.match(text, /\+first-round-change/);
 });
 
-test('past the round limit the blocker asks to tell the owner', () => {
+test('the round limit is final: an accepted medium is noted, a high still gets its round', () => {
   const { dir, run, write, round } = setup();
   grd(dir, ['config', 'set', 'review.rounds', '1']);
-  const r1 = round('### F1 [high] wrong total\nsrc/split.mjs:1\nFix it.\n');
+  const r1 = round('### F1 [medium] shares do not add up\nsrc/split.mjs:1\nFix it.\n');
   r1.triage('F1 accept: fix\n');
   write('src/split.mjs', 'fixed\n');
   run('git commit -qam fix');
-  const r2 = round('### F2 [high] still wrong\nsrc/split.mjs:1\nFix it.\n');
-  r2.triage('F2 accept: fix again\n');
-  assert.match(grd(dir, ['review', 'status']), /This is round 2 of a 1-round limit: before another round, tell the owner/);
+  assert.match(grd(dir, ['review', 'status']), /review done: round 1 accepted 1 finding\(s\) at or above medium; the 1-round limit is reached, so those fixes were not re-reviewed/);
+  readyToFinish(dir);
+  assert.match(grd(dir, ['finish']), /Not re-reviewed: round 1 accepted 1 finding/);
+
+  const h = setup();
+  grd(h.dir, ['config', 'set', 'review.rounds', '1']);
+  const h1 = h.round('### F1 [high] a stranger can read every bill\nsrc/split.mjs:1\nCheck the owner.\n');
+  h1.triage('F1 accept: check the owner\n');
+  h.write('src/split.mjs', 'owner checked\n');
+  h.run('git commit -qam fix');
+  assert.match(grd(h.dir, ['review', 'status']), /F1 is high: commit the fixes, then run another round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
+  h.round('NO FINDINGS\n');
+  assert.match(grd(h.dir, ['review', 'status']), /review done/);
 });
 
 test('--round backfills an earlier round that has findings but no recorded reviewer', () => {

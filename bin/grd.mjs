@@ -11,7 +11,7 @@ import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
 import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, recordJudge, runPolishJudge } from '../lib/polish.mjs';
-import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewState, runReviewer, sameModelWarning } from '../lib/review.mjs';
+import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewOptions, reviewState, runReviewer, sameModelWarning } from '../lib/review.mjs';
 import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
@@ -85,9 +85,8 @@ Finish
 Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
-    review.rounds    default 3
-    review.stopAt    high|medium|low, default medium: a round with no finding at or above it ends the review
-                     once its findings are deferred or rejected
+    review.rounds    default 3: rounds per PR, final except for a fix to a high finding
+    review.stopAt    high|medium|low, default medium: findings below it need no triage and become follow-ups
     builder.model    the model writing the code; grd warns when the reviewer looks the same
     prove.jobs       how many commands grd prove runs at once, default 1
     redfirst.required  default true
@@ -150,10 +149,11 @@ const sub = (name, table, dflt) => async (root, argv) => {
   return await h(root, rest);
 };
 
-function printRound(round, builder) {
+function printRound(round, config, builder = config.builder.model) {
   print(`round ${round.n} (${reviewerLabel(round.reviewer)}): ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
   for (const f of round.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
-  if (round.findings.items.length) print(`triage every one in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`)`);
+  if (round.findings.items.length)
+    print(`triage each one at or above ${config.review.stopAt} in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`). Below it, no line is needed: those become follow-ups`);
   const w = sameModelWarning(round.reviewer, builder);
   if (w) print(`warning: ${w}`);
 }
@@ -206,7 +206,7 @@ const COMMANDS = {
       const pr = prFromPlan(plan, a._[0]);
       const state = readState(dir);
       if (!state.light) {
-        const p = planReviewProblem(dir, readConfig(root).review.rounds, readConfig(root).review.stopAt);
+        const p = planReviewProblem(dir, readConfig(root));
         if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
       }
       const branch = currentBranch(root);
@@ -242,7 +242,7 @@ const COMMANDS = {
     const cur = currentPr(root, state);
     const started = startedPrs(state);
     if (!state.light) {
-      const planReview = reviewState(null, dir, 'plan', config.review.rounds, config.review.stopAt);
+      const planReview = reviewState(null, dir, 'plan', reviewOptions(config));
       print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
       if (!planReview.done && !started.length) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
     }
@@ -267,8 +267,8 @@ const COMMANDS = {
     if (deps.deps.length) print(`new dependencies: ${deps.deps.length}, ${deps.problems.length ? `${deps.problems.length} not verified` : 'all verified or acknowledged'}`);
     const scan = scanState(root, dir, base);
     if (scan.hits.length) print(`secret scan: ${scan.open.length} open hit(s), ${scan.marked.length} marked as not secrets`);
-    const review = reviewState(root, dir, pr.id, state.light ? 1 : config.review.rounds, config.review.stopAt);
-    print(`review: ${review.rounds.length} round(s), ${review.done ? 'done' : review.blocker}`);
+    const review = reviewState(root, dir, pr.id, reviewOptions(config, { light: state.light }));
+    print(`review: ${review.rounds.length} round(s), ${review.done ? `done${review.unreviewed ? ` (${review.unreviewed})` : ''}` : review.blocker}`);
     const ev = evaluate(root, dir);
     for (const w of ev.warnings) print(`warning: ${w}`);
     print(ev.errors.length ? `next: ${ev.errors[0]}` : 'next: `grd finish`');
@@ -441,12 +441,13 @@ const COMMANDS = {
       const a = parseArgs(argv, ['plan', 'full']);
       const { dir } = currentFeature(root);
       const threat = readPlan(dir).sections['Threat model'] || '';
+      const stopAt = readConfig(root).review.stopAt;
       if (a.flags.plan) {
-        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat });
+        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat, stopAt });
         return print(`plan review round ${r.n}: ${r.ask}`);
       }
       const { pr, asks, base } = prContext(root, dir);
-      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full });
+      const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full, stopAt });
       print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
     },
     run(root, argv) {
@@ -455,7 +456,7 @@ const COMMANDS = {
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
       const round = runReviewer(dir, scope, config.review.command, root);
-      printRound(round, config.builder.model);
+      printRound(round, config);
     },
     record(root, argv) {
       const a = parseArgs(argv, ['plan']);
@@ -463,7 +464,7 @@ const COMMANDS = {
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
       const round = recordReviewer(dir, scope, a.flags.model, a.flags.round);
-      printRound(round, a.flags.builder || config.builder.model);
+      printRound(round, config, a.flags.builder || config.builder.model);
     },
     status(root, argv) {
       const a = parseArgs(argv, ['plan']);
@@ -471,10 +472,11 @@ const COMMANDS = {
       const state = readState(dir);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
       const config = readConfig(root);
-      const s = reviewState(a.flags.plan ? null : root, dir, scope, state.light && !a.flags.plan ? 1 : config.review.rounds, config.review.stopAt);
+      const s = reviewState(a.flags.plan ? null : root, dir, scope, reviewOptions(config, { light: state.light && !a.flags.plan }));
       if (!s.rounds.length) return print('no rounds yet');
       for (const r of s.rounds) print(`round ${r.n} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
-      print(s.done ? 'review done' : `review not done: ${s.blocker}`);
+      if (s.followups.length) print(`follow-ups (deferred or below the ${s.stopAt} bar): ${s.followups.length}`);
+      print(s.done ? `review done${s.unreviewed ? `: ${s.unreviewed}` : ''}` : `review not done: ${s.blocker}`);
     },
   }),
 

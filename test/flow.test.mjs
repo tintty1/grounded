@@ -217,7 +217,7 @@ test('blast names files outside the plan', () => {
   assert.match(out, /outside the plan:\n\s+src\/other\.mjs/);
 });
 
-test('at the round limit, an accepted finding still needs a round that sees the fix', () => {
+test('light mode: one round, and an accepted low needs no second one', () => {
   const { dir, run, write } = repo();
   write('src/split.mjs', 'x\n');
   run('git add -A && git commit -qm base');
@@ -229,16 +229,14 @@ test('at the round limit, an accepted finding still needs a round that sees the 
   run('git commit -qam work');
   grd(dir, ['config', 'set', 'redfirst.required', 'false']);
   grd(dir, ['config', 'set', 'check.none', 'toy repo with no test runner']);
-  grd(dir, ['config', 'set', 'review.rounds', '1']);
   grd(dir, ['evidence', 'A1']);
   const reply = path.join(os.tmpdir(), `grd-limit-${path.basename(dir)}.txt`);
   fs.writeFileSync(reply, '### F1 [low] y should be z\nsrc/split.mjs:1\nUse z.\n');
   grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
   const ask = grd(dir, ['review', 'prompt']).match(/round 1: (\S+)/)[1];
   grd(dir, ['review', 'run']);
+  // A low is below the bar: accepting it is the author's choice and opens no round.
   fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 accept: use z\n');
-  assert.match(grd(dir, ['finish'], { ok: false }), /accepted 1 finding/);
-  fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 defer: z is a rename for the next PR\n');
   const body = grd(dir, ['finish']);
   assert.match(body, /\*\*Light mode: no plan pre-mortem and no polish passes/);
   assert.match(body, /No check commands are configured for this repo\. Opted out with `check\.none`: toy repo with no test runner\./);
