@@ -157,8 +157,10 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(after, /round 2 reviewed older code/);
   assert.match(after, /check: stale \(code changed/);
   assert.doesNotMatch(after, /red-first/);
-  grd(dir, ['evidence', 'A1']);
-  grd(dir, ['check']);
+  // One command runs once: the proof and check.unit are both `node --test`. A second prove reuses the pass.
+  assert.match(grd(dir, ['prove']), /A1: exit 0 \(\d+s\)[\s\S]*unit: exit 0 \(same run as above\)[\s\S]*1 command\(s\) at [0-9a-f]{8}[^\n]*: all passed/);
+  assert.match(grd(dir, ['prove']), /A1: exit 0 \(reused: passed at this commit before\)/);
+  assert.match(grd(dir, ['evidence', 'A1']), /A1: exit 0 at [0-9a-f]{8} \(reused: it passed at this commit before\)/);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
   grd(dir, ['review', 'prompt']);
   grd(dir, ['review', 'run']);

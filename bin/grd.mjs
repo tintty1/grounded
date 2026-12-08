@@ -2,10 +2,10 @@
 // grd: the command line half of the grounded workflow. Skills decide; grd measures, records and refuses.
 import fs from 'node:fs';
 import path from 'node:path';
-import { checkProblem, runChecks } from '../lib/check.mjs';
+import { checkProblem, configuredChecks, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
-import { readEvidence, runEvidence, runKnockout, runRedFirst } from '../lib/evidence.mjs';
+import { cachedRun, readEvidence, runEvidence, runKnockout, runRedFirst, saveRun } from '../lib/evidence.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
@@ -15,8 +15,8 @@ import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, re
 import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
-  currentBranch, currentFeature, currentPr, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
-  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, startedPrs, toRepoPath, writeState,
+  currentBranch, currentFeature, currentPr, defaultBaseRef, dirtyFiles, ensureExcluded, fail, gdDir, GdError, git, isDirty, joinCommand, limit, nowIso,
+  parseArgs, readConfig, readState, repoRoot, setConfig, shAsync, short, staleReason, startedPrs, toRepoPath, writeState,
 } from '../lib/util.mjs';
 
 const HELP = `grd: plan, investigate, prove and review a feature in small PRs
@@ -49,6 +49,8 @@ Decisions
   grd decide list [--due]
 
 Proof
+  grd prove                             every proof of this PR and every check, once each, at HEAD: run it before finish,
+                                       while the reviewer works. A command that passed at this commit is not run again
   grd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
   grd redfirst --expect "<msg>" [--tests a,b] -- <test command>
                                        new tests fail on the base with <msg>, pass on HEAD
@@ -87,6 +89,7 @@ Settings
     review.stopAt    high|medium|low, default medium: a round with no finding at or above it ends the review
                      once its findings are deferred or rejected
     builder.model    the model writing the code; grd warns when the reviewer looks the same
+    prove.jobs       how many commands grd prove runs at once, default 1
     redfirst.required  default true
     check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
     check.lint       the lint command, optional
@@ -371,10 +374,47 @@ const COMMANDS = {
     if (!cmd) fail(`${askId} has no proof in the plan`);
     const { rec, out } = runEvidence(root, dir, pr.id, askId, cmd);
     print(out.split('\n').slice(-15).join('\n'));
-    print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+    print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.cached ? ' (reused: it passed at this commit before)' : ''}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
     if (rec.wrote.length) print(`note: the proof writes files git sees (${rec.wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);
     if (rec.cmd !== ask.proof) print(`note: the plan's proof is \`${ask.proof}\`; finish only counts that one`);
     if (rec.exit !== 0) process.exitCode = 1;
+  },
+
+  async prove(root) {
+    const { dir } = currentFeature(root);
+    const config = readConfig(root);
+    const { pr, asks } = prContext(root, dir);
+    if (isDirty(root)) fail('commit your work first: proofs and checks count only on committed code');
+    const sha = git(root, ['rev-parse', 'HEAD']);
+    const checks = configuredChecks(config);
+    // Each distinct command runs once, at most prove.jobs at a time; a pass at this commit is reused.
+    const cmds = [...new Set([...asks.map((x) => x.proof), ...checks.map((c) => c.cmd)])];
+    const started = Date.now();
+    const results = await limit(Number(config.prove.jobs) || 1, cmds.map((cmd) => async () => {
+      const hit = cachedRun(dir, sha, cmd);
+      if (hit) return [cmd, { ...hit, sha }];
+      const t = Date.now();
+      const r = await shAsync(cmd, { cwd: root });
+      const seconds = Math.round((Date.now() - t) / 1000);
+      saveRun(dir, sha, cmd, r, seconds);
+      return [cmd, { ...r, sha, seconds }];
+    }));
+    const given = new Map(results);
+    const wrote = dirtyFiles(root);
+    const shown = new Set();
+    const how = (cmd, cached, seconds) => (shown.has(cmd) ? ' (same run as above)' : (shown.add(cmd), cached ? ' (reused: passed at this commit before)' : ` (${seconds}s)`));
+    for (const x of asks) {
+      const { rec } = runEvidence(root, dir, pr.id, x.id, x.proof, { given: given.get(x.proof), wroteAfter: wrote });
+      print(`${x.id}: exit ${rec.exit}${how(x.proof, rec.cached, rec.seconds)}  \`${x.proof}\``);
+      if (rec.exit !== 0) process.exitCode = 1;
+    }
+    if (checks.length) {
+      const { rec } = runChecks(root, dir, pr.id, config, given);
+      for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r.cmd, r.cached, r.seconds)}  \`${r.cmd}\``);
+      if (!rec.ok) process.exitCode = 1;
+    } else print(`checks: none configured${config.check.none ? ` (${config.check.none})` : ''}`);
+    if (wrote.length) print(`note: the proofs wrote files git sees (${wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);
+    print(`${cmds.length} command(s) at ${short(sha)} in ${Math.round((Date.now() - started) / 1000)}s${process.exitCode ? ': something FAILED' : ': all passed'}`);
   },
 
   redfirst(root, argv) {
