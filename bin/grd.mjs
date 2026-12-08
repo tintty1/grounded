@@ -5,7 +5,7 @@ import path from 'node:path';
 import { checkProblem, configuredChecks, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
-import { cachedRun, readEvidence, runEvidence, runKnockout, runRedFirst, saveRun } from '../lib/evidence.mjs';
+import { cachedRun, readEvidence, runEvidence, runKnockout, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
@@ -58,6 +58,7 @@ Proof
   grd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
   grd redfirst --expect "<msg>" [--tests a,b] -- <test command>
                                        new tests fail on the base with <msg>, pass on HEAD
+  grd redfirst skip --why "..."         a PR with no new behavior to pin and no new test file (a refactor, config, docs)
   grd check                             run the repo's unit tests, lint and typecheck (check.*) at HEAD and record them
   grd deps                              new dependencies in the diff: look each one up on its registry
   grd deps ack <registry:name> --why "..."
@@ -441,8 +442,15 @@ const COMMANDS = {
   },
 
   redfirst(root, argv) {
+    if (argv[0] === 'skip') {
+      const a = parseArgs(argv.slice(1));
+      const { dir } = currentFeature(root);
+      const { pr, base } = prContext(root, dir);
+      const rec = skipRedFirst(root, dir, { pr: pr.id, base, why: a.flags.why === true ? '' : a.flags.why });
+      return print(`red-first skipped for ${pr.id}: ${rec.why}. A test file added later must still be shown red`);
+    }
     const a = parseArgs(argv);
-    if (!a.rest?.length) fail('grd redfirst --expect "<msg>" [--tests a,b] -- <test command>');
+    if (!a.rest?.length) fail('grd redfirst --expect "<msg>" [--tests a,b] -- <test command>, or grd redfirst skip --why "..."');
     const { dir } = currentFeature(root);
     const { pr, base } = prContext(root, dir);
     const { rec, baseOut, headOut } = runRedFirst(root, dir, {

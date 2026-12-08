@@ -108,6 +108,7 @@ test('the full round carries the threat model, the rubric, the Run: rule and the
   assert.match(r1.text, /## Threat model\n\nHostile: the product's users[\s\S]*Out of scope: a maintainer who sets out to defeat the repo's own checks/);
   assert.match(r1.text, /- low: anything that needs deliberate misuse by the people who maintain the repo/);
   assert.match(r1.text, /A medium or high finding needs its Run: line/);
+  assert.match(r1.text, /No test is better than a bad one/);
   assert.match(r1.text, /\| D1 \| PR1 \| Shares are integer cents \|/);
   assert.doesNotMatch(r1.text, /The test runner is node --test/);
   assert.doesNotMatch(r1.text, /an assumption that is missing from the table is a finding/);

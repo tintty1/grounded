@@ -336,6 +336,23 @@ test('red-first: generic --expect values are refused, and tests added after the 
   assert.match(grd(dir, ['finish'], { ok: false }), /red-first: these test files changed since the last run and were never shown red: test\/b\.test\.mjs\. Run `grd redfirst` again/);
 });
 
+test('red-first skip: a PR with no new test skips it with a reason; a test file added later voids the skip', () => {
+  const { dir, run, write } = readyRepo();
+  grd(dir, ['config', 'set', 'redfirst.required', 'true']);
+  grd(dir, ['config', 'set', 'check.none', 'toy']);
+  assert.match(grd(dir, ['finish'], { ok: false }), /red-first: no run[^\n]*`grd redfirst skip --why "\.\.\."`/);
+  assert.match(grd(dir, ['redfirst', 'skip'], { ok: false }), /--why is required/);
+  assert.match(grd(dir, ['redfirst', 'skip', '--why', 'a rename the existing tests cover']), /red-first skipped for PR1/);
+  const { body, evidence } = finished(dir);
+  assert.match(body, /- Red first: skipped, no new test \(a rename the existing tests cover\)/);
+  assert.match(evidence, /### Red first\n\nSkipped: the PR adds no test\. Reason: a rename the existing tests cover/);
+
+  write('test/split.test.mjs', 'test\n');
+  run('git add -A && git commit -qm "a test"');
+  assert.match(grd(dir, ['finish'], { ok: false }), /red-first was skipped \(a rename the existing tests cover\), but the PR adds test files: test\/split\.test\.mjs/);
+  assert.match(grd(dir, ['redfirst', 'skip', '--why', 'again'], { ok: false }), /this PR adds test files \(test\/split\.test\.mjs\)/);
+});
+
 test('plan hash ignores comments and blank lines, not words', () => {
   const a = planHash('# Feature: x\n\n- A1: y  \n<!-- c -->\n');
   assert.equal(a, planHash('# Feature: x\n- A1: y\n<!-- other -->\n\n\n'));
