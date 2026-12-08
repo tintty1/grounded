@@ -84,10 +84,12 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(fs.readFileSync(planAsk, 'utf8'), /post-mortem[\s\S]*names a mechanism[\s\S]*starved by an earlier step[\s\S]*## The plan[\s\S]*Split a bill/);
   fs.writeFileSync(path.join(path.dirname(planAsk), 'findings.md'), 'NO FINDINGS\n');
   assert.match(grd(dir, ['pr', 'start', 'PR1'], { ok: false }), /no recorded reviewer/);
+  // The builder's own model does not count as a reviewer: refused before anything is recorded.
   grd(dir, ['config', 'set', 'builder.model', 'model-a']);
-  assert.match(grd(dir, ['review', 'record', '--model', 'model-a', '--plan']), /warning: the reviewer \(model model-a\) looks like the builder model/);
-  grd(dir, ['review', 'record', '--model', 'model-b', '--plan'], { ok: false });
-  assert.match(grd(dir, ['review', 'status', '--plan']), /round 1 full \(model model-a\): no findings\nreview done/);
+  assert.match(grd(dir, ['review', 'record', '--model', 'model-a', '--plan'], { ok: false }), /every reviewer \(model model-a\) looks like the builder model \(model-a\): the review is not independent/);
+  grd(dir, ['review', 'record', '--model', 'model-b', '--plan']);
+  grd(dir, ['review', 'record', '--model', 'model-c', '--plan'], { ok: false });
+  assert.match(grd(dir, ['review', 'status', '--plan']), /round 1 full \(model model-b\): no findings\nreview done/);
   assert.match(grd(dir, ['status']), /plan review: 1 round\(s\), done/);
 
   run('git checkout -qb split');
@@ -169,12 +171,12 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(done, /Reviewers: the guesses come first/);
   assert.match(done, /2 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred, 0 below the medium bar\. Stopped because the last round found nothing\./);
   assert.match(done, /Reviewed by: round 1 \(full\) command `cat > \/dev\/null; cat [^`]+`; round 2 \(fix\) command/);
-  assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 flagged[^\n]*\(model model-a\)/);
+  assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 flagged[^\n]*\(model model-b\)/);
   assert.match(done, /## Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
   assert.match(done, /Secret scan of the diff: no hits/);
   assert.doesNotMatch(done, /Light mode/);
   assert.match(done, /failed on the base .* with "LOST_CENTS"/);
-  assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok[\s\S]*warning: plan review round 1: the reviewer \(model model-a\) looks like the builder model/);
+  assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok/);
 
   // Editing the plan after the pre-mortem does not reopen it. Growing it does: a new ask or PR needs the owner's yes.
   const planFile = grd(dir, ['plan', 'path']).trim();

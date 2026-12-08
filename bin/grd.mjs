@@ -12,7 +12,8 @@ import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, 
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
 import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, recordJudge, runPolishJudge } from '../lib/polish.mjs';
 import {
-  buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewOptions, reviewState, runReviewer, sameModelWarning, scopeGrowth, scopeProblem,
+  buildReviewPrompt, notIndependent, planReviewProblem, recordReviewer, reviewersLabel, reviewerLabel, reviewOptions, reviewState, runReviewer,
+  sameModelWarning, scopeGrowth, scopeProblem,
 } from '../lib/review.mjs';
 import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
@@ -68,10 +69,11 @@ Review
   grd review prompt [--plan] [--full]   write the reviewer's prompt for the next round (--plan: the pre-mortem).
                                        Round 1 is a full review; later rounds check the fixes in the changes since
                                        the last round. --full: a full review again
-  grd review run [--plan]               pipe it to review.command and save findings.md
-  grd review record --model <id> [--plan] [--round <n>]
-                                       a subagent reviewed: findings.md is saved, record which model wrote it
-                                       (--round: an earlier round held before reviewers were recorded)
+  grd review run [--plan]               pipe it to review.command (a full round: to every review.panel command at once)
+                                       and save findings.md
+  grd review record --model <id>[,<id>...] [--plan] [--round <n>]
+                                       a subagent reviewed: findings.md is saved (a panel: findings-<model>.md each),
+                                       record which model wrote it (--round: an earlier round held before reviewers were recorded)
   grd review status [--plan]            rounds, untriaged findings, done or not
 
 Screens (only for a PR with a UI: line in the plan, or when you ask)
@@ -89,10 +91,12 @@ Finish
 Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
+    review.panel     a JSON list of such commands, run side by side for a full round, like '["codex exec -","claude -p --model x"]'
     review.rounds    default 3: rounds per PR, final except for a fix to a high finding
     review.planRounds  default 2: the pre-mortem and one check of its fixes
     review.stopAt    high|medium|low, default medium: findings below it need no triage and become follow-ups
-    builder.model    the model writing the code; grd warns when the reviewer looks the same
+    review.sameModelOk  "<why>": allow a round reviewed only by the builder's model (shown in the PR body)
+    builder.model    the model writing the code; a round reviewed only by it does not count
     prove.jobs       how many commands grd prove runs at once, default 1
     redfirst.required  default true
     check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
@@ -155,12 +159,12 @@ const sub = (name, table, dflt) => async (root, argv) => {
 };
 
 function printRound(round, config, builder = config.builder.model) {
-  print(`round ${round.n} (${reviewerLabel(round.reviewer)}): ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
+  print(`round ${round.n} (${reviewersLabel(round.reviewers)}): ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
   for (const f of round.findings.items) print(`  ${f.id} [${f.unproven ? `${f.rated}, counted as low: no Run: line` : f.severity}]${f.ask ? ` (${f.ask})` : ''} ${f.title}`);
   if (round.findings.items.length)
     print(`triage each one at or above ${config.review.stopAt} in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`). Below it, no line is needed: those become follow-ups`);
-  const w = sameModelWarning(round.reviewer, builder);
-  if (w) print(`warning: ${w}`);
+  const w = notIndependent(round.reviewers, builder);
+  if (w) print(`${config.review.sameModelOk ? 'warning' : 'refused'}: ${w}`);
 }
 
 function printPass(p, builder) {
@@ -468,14 +472,16 @@ const COMMANDS = {
       }
       const { pr, asks, base } = prContext(root, dir);
       const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full, stopAt });
-      print(`round ${r.n}: ${r.ask}${kindNote(r)}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
+      print(
+        `round ${r.n}: ${r.ask}${kindNote(r)}\nGive this file, and only this file, to a reviewer on a different model (a full round: one or more, side by side). Save its reply as ${path.join(r.dir, 'findings.md')} (a panel: findings-<model>.md each), then \`grd review record --model <its model id>\`. Run \`grd prove\` while it works.`,
+      );
     },
-    run(root, argv) {
+    async run(root, argv) {
       const a = parseArgs(argv, ['plan']);
       const { dir } = currentFeature(root);
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const round = runReviewer(dir, scope, config.review.command, root);
+      const round = await runReviewer(dir, scope, config, root);
       printRound(round, config);
     },
     record(root, argv) {
@@ -483,7 +489,7 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const round = recordReviewer(dir, scope, a.flags.model, a.flags.round);
+      const round = recordReviewer(dir, scope, a.flags.model, a.flags.round, { builder: a.flags.builder || config.builder.model, sameModelOk: config.review.sameModelOk });
       printRound(round, config, a.flags.builder || config.builder.model);
     },
     status(root, argv) {
@@ -494,7 +500,7 @@ const COMMANDS = {
       const config = readConfig(root);
       const s = reviewState(a.flags.plan ? null : root, dir, scope, reviewOptions(config, { plan: !!a.flags.plan, light: state.light }));
       if (!s.rounds.length) return print('no rounds yet');
-      for (const r of s.rounds) print(`round ${r.n} ${r.kind} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
+      for (const r of s.rounds) print(`round ${r.n} ${r.kind} (${reviewersLabel(r.reviewers)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       if (s.followups.length) print(`follow-ups (deferred or below the ${s.stopAt} bar): ${s.followups.length}`);
       print(s.done ? `review done${s.unreviewed ? `: ${s.unreviewed}` : ''}` : `review not done: ${s.blocker}`);
     },

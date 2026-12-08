@@ -135,19 +135,27 @@ test('check gate: configured commands must pass at HEAD on a clean tree, and a r
   assert.match(grd(dir, ['finish'], { ok: false }), /check: stale \(code changed since/);
 });
 
-test('reviewer provenance: record needs findings.md, refuses twice, and warns when it looks like the builder', () => {
+test('reviewer provenance: record needs findings.md, refuses twice, and refuses the builder model unless allowed', () => {
   const { dir } = readyRepo({ reviewed: false });
   grd(dir, ['config', 'set', 'check.none', 'toy']);
   const round = grd(dir, ['review', 'prompt']).match(/round 1: (\S+)/)[1];
   assert.match(fs.readFileSync(round, 'utf8'), /The plan's API line for PR1: adds export split\(total, n\)/);
   assert.match(grd(dir, ['review', 'record', '--model', 'other'], { ok: false }), /round 1 has no findings\.md yet/);
   grd(dir, ['review', 'record'], { ok: false });
+  // A reviewer command that runs the builder's model is refused before it runs.
+  grd(dir, ['config', 'set', 'builder.model', 'claude-opus-4-5']);
+  grd(dir, ['config', 'set', 'review.command', 'claude -p --model claude-opus-4-5']);
+  assert.match(grd(dir, ['review', 'run'], { ok: false }), /every reviewer \(command `claude -p --model claude-opus-4-5`\) looks like the builder model/);
+  assert.equal(fs.existsSync(path.join(path.dirname(round), 'findings.md')), false);
   fs.writeFileSync(path.join(path.dirname(round), 'findings.md'), 'NO FINDINGS\n');
   assert.match(grd(dir, ['finish'], { ok: false }), /review round 1: no recorded reviewer: `grd review run` with review\.command set, or after a subagent reviewed: `grd review record --model <its model id>`/);
-  const rec = grd(dir, ['review', 'record', '--model', 'claude-opus-4-5', '--builder', 'claude-opus-4-5']);
-  assert.match(rec, /round 1 \(model claude-opus-4-5\): NO FINDINGS\nwarning: the reviewer \(model claude-opus-4-5\) looks like the builder model/);
+  assert.match(grd(dir, ['review', 'record', '--model', 'claude-opus-4-5', '--builder', 'claude-opus-4-5'], { ok: false }), /every reviewer \(model claude-opus-4-5\) looks like the builder model[\s\S]*review\.sameModelOk/);
+  // With no other model available, the owner can allow it, and the PR body says so.
+  grd(dir, ['config', 'set', 'review.sameModelOk', 'only one model on this machine']);
+  assert.match(grd(dir, ['review', 'record', '--model', 'claude-opus-4-5']), /round 1 \(model claude-opus-4-5\): NO FINDINGS\nwarning: every reviewer/);
   assert.match(grd(dir, ['review', 'record', '--model', 'x'], { ok: false }), /already has a recorded reviewer/);
   const body = grd(dir, ['finish']);
+  assert.match(body, /Reviewed by the builder's own model: only one model on this machine\./);
   assert.match(body, /Reviewed by: round 1 \(full\) model claude-opus-4-5\./);
   assert.doesNotMatch(body, /Plan pre-mortem/);
   assert.equal(sameModelWarning({ kind: 'model', model: 'gpt-5' }, 'claude-opus-4-5'), null);

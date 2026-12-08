@@ -1,5 +1,5 @@
 // Review rounds that end: findings count only with a run, lows need no triage, round 2 on checks the fixes, the round
-// limit is final except for a high, the premise gate, and a plan review of two rounds at most.
+// limit is final except for a high, the premise gate, panels of reviewers, and a plan review of two rounds at most.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -209,6 +209,43 @@ test('premise gate: the same ask drawing accepted findings twice blocks a third 
   assert.match(grd(dir, ['review', 'status']), /A1 drew accepted findings in rounds 1 and 2/);
   grd(dir, ['decide', 'add', 'A1 promises what the guard catches in its fixture, not that it cannot be bypassed', '--why', 'insiders are out of scope', '--confidence', 'inferred', '--reverse', 'cheap']);
   grd(dir, ['review', 'prompt']);
+});
+
+test('a panel runs side by side for the full round; the fix check uses one reviewer', () => {
+  const { dir, reply, commit } = setup();
+  const a = path.join(os.tmpdir(), `grd-panel-a-${path.basename(dir)}.txt`);
+  const b = path.join(os.tmpdir(), `grd-panel-b-${path.basename(dir)}.txt`);
+  fs.writeFileSync(a, `### F1 [medium] (A1) first\nsrc/split.mjs:1\n${RUN}\nx\n\n### F2 [low] second\nsrc/split.mjs:1\ny\n`);
+  fs.writeFileSync(b, `### F1 [high] (A1) third\nsrc/split.mjs:1\n${RUN}\nz\n`);
+  grd(dir, ['config', 'set', 'review.panel', JSON.stringify([`cat > /dev/null; sleep 0.3; cat ${a}`, `cat > /dev/null; sleep 0.3; cat ${b}`])]);
+  const ask = grd(dir, ['review', 'prompt']).match(/round 1: (\S+)/)[1];
+  const t = Date.now();
+  const out = grd(dir, ['review', 'run']);
+  assert.ok(Date.now() - t < 2000, 'the panel ran one after the other');
+  assert.match(out, /round 1 \(command `[^`]*panel-a[^`]*` \+ command `[^`]*panel-b[^`]*`\): 3 finding\(s\)/);
+  const findings = fs.readFileSync(path.join(path.dirname(ask), 'findings.md'), 'utf8');
+  assert.match(findings, /## Reviewer 1: [\s\S]*### F1 \[medium\] \(A1\) first[\s\S]*### F2 \[low\] second[\s\S]*## Reviewer 2: [\s\S]*### F3 \[high\] \(A1\) third/);
+  fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 accept: x\nF3 accept: z\n');
+  commit('fixed\n');
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  grd(dir, ['review', 'prompt']);
+  assert.match(grd(dir, ['review', 'run']), /round 2 \(command `cat > \/dev\/null; cat [^`]*reply[^`]*`\): NO FINDINGS/);
+});
+
+test('a subagent panel: one reply file per model, merged and recorded together', () => {
+  const { dir } = setup();
+  grd(dir, ['config', 'set', 'review.command', '']);
+  grd(dir, ['config', 'set', 'builder.model', 'model-a']);
+  const ask = grd(dir, ['review', 'prompt']).match(/round 1: (\S+)/)[1];
+  const r = path.dirname(ask);
+  fs.writeFileSync(path.join(r, 'findings-model-b.md'), 'NO FINDINGS\n');
+  assert.match(grd(dir, ['review', 'record', '--model', 'model-b,openai/gpt-x'], { ok: false }), /Missing: .*findings-openai_gpt-x\.md/);
+  fs.writeFileSync(path.join(r, 'findings-openai_gpt-x.md'), `### F1 [low] nit\nsrc/split.mjs:1\nx\n`);
+  // A panel of the builder's model alone does not count; one other model is enough.
+  assert.match(grd(dir, ['review', 'record', '--model', 'model-a'], { ok: false }), /every reviewer \(model model-a\) looks like the builder model \(model-a\): the review is not independent/);
+  assert.match(grd(dir, ['review', 'record', '--model', 'model-b,openai/gpt-x']), /round 1 \(model model-b \+ model openai\/gpt-x\): 1 finding/);
+  assert.match(fs.readFileSync(path.join(r, 'findings.md'), 'utf8'), /## Reviewer 2: model openai\/gpt-x\n\n### F1 \[low\] nit/);
+  assert.match(grd(dir, ['review', 'status']), /review done/);
 });
 
 test('--round backfills an earlier round that has findings but no recorded reviewer', () => {
