@@ -156,7 +156,7 @@ const sub = (name, table, dflt) => async (root, argv) => {
 
 function printRound(round, config, builder = config.builder.model) {
   print(`round ${round.n} (${reviewerLabel(round.reviewer)}): ${round.findings.none ? 'NO FINDINGS' : `${round.findings.items.length} finding(s)`}`);
-  for (const f of round.findings.items) print(`  ${f.id} [${f.severity}] ${f.title}`);
+  for (const f of round.findings.items) print(`  ${f.id} [${f.unproven ? `${f.rated}, counted as low: no Run: line` : f.severity}]${f.ask ? ` (${f.ask})` : ''} ${f.title}`);
   if (round.findings.items.length)
     print(`triage each one at or above ${config.review.stopAt} in ${path.join(round.dir, 'triage.md')} as \`F1 accept|reject|defer: reason\` (a reject needs \`evidence:\`). Below it, no line is needed: those become follow-ups`);
   const w = sameModelWarning(round.reviewer, builder);

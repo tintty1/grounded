@@ -122,9 +122,9 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
     /ASSUMPTION split-bill-D1/,
   );
 
-  // Review: round 1 has a finding, an unjustified reject is refused, a deferral ends the review.
+  // Review: round 1 has a proven finding, an unjustified reject is refused, a deferral ends the review.
   const reply = path.join(dir, '..', `reply-${path.basename(dir)}.txt`);
-  fs.writeFileSync(reply, '### F1 [medium] split(1, 0) divides by zero\nsrc/split.mjs:1\nGuard n > 0.\n');
+  fs.writeFileSync(reply, '### F1 [medium] (A1) split(1, 0) divides by zero\nsrc/split.mjs:1\nRun: `node -e "split(1, 0)"` printed [NaN]\nGuard n > 0.\n');
   grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
   const prompt = grd(dir, ['review', 'prompt']);
   const askFile = prompt.match(/round 1: (\S+)/)[1];
@@ -138,7 +138,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(ask, /mocks the unit under test/);
   assert.match(ask, /## Try to break these[\s\S]*- Make A1 false: split\(1000, 3\)/);
   assert.match(ask, /runs late, is stopped, crashes before that step, or is starved/);
-  assert.match(grd(dir, ['review', 'run']), /round 1 \(command `cat > \/dev\/null; cat .*`\): 1 finding[\s\S]*F1 \[medium\]/);
+  assert.match(grd(dir, ['review', 'run']), /round 1 \(command `cat > \/dev\/null; cat .*`\): 1 finding[\s\S]*F1 \[medium\] \(A1\)/);
   const triage = path.join(path.dirname(askFile), 'triage.md');
   fs.writeFileSync(triage, 'F1 reject: callers never pass 0\n');
   assert.match(grd(dir, ['review', 'status']), /without `evidence:`/);
