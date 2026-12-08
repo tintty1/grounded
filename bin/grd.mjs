@@ -648,7 +648,7 @@ const COMMANDS = {
     for (const w of r.warnings) print(`warning: ${w}`);
     if (!r.ok) fail(`not ready, ${r.errors.length} problem(s):\n  ${r.errors.join('\n  ')}`);
     print(r.body);
-    print(`\nPR body saved: ${r.file}`);
+    print(`\nPR body saved: ${r.file}\nEvidence saved: ${r.evidenceFile} (post it as a PR comment)`);
   },
 
   config: sub('config', {

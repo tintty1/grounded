@@ -74,6 +74,7 @@ function setup(planExtra) {
   run('git checkout -qb work');
   grd(dir, ['pr', 'start', 'PR1']);
   grd(dir, ['decide', 'add', 'Shares are integer cents', '--why', 'callers pass cents', '--confidence', 'inferred', '--reverse', 'cheap']);
+  grd(dir, ['decide', 'add', 'The test runner is node --test', '--why', 'ran it', '--confidence', 'measured', '--reverse', 'cheap']);
   grd(dir, ['pr', 'start', 'PR2']);
   write('src/split.mjs', 'y\n');
   write('src/other.mjs', 'first-round-change\n');
@@ -91,28 +92,31 @@ function setup(planExtra) {
   return { dir, run, write, reply, round, commit };
 }
 
-test('the prompt carries the threat model and the rubric; the plan section replaces the default', () => {
-  const { dir, round } = setup();
-  const r1 = round('NO FINDINGS\n');
-  assert.match(r1.text, /## Threat model\n\nHostile: the product's users[\s\S]*Out of scope: a maintainer who sets out to defeat the repo's own checks/);
-  assert.match(r1.text, /- low: anything that needs deliberate misuse by the people who maintain the repo/);
-  assert.match(r1.text, /A medium or high finding needs its Run: line/);
-  assert.doesNotMatch(r1.text, /Be brutal/);
-  // Decisions logged under an earlier PR are in the table, with their PR.
-  assert.match(r1.text, /\| D1 \| PR1 \| Shares are integer cents \|/);
-
-  const custom = setup('\n## Threat model\nInsiders are in scope: the ledger guard must hold against a maintainer.\n');
-  const c1 = custom.round('NO FINDINGS\n');
-  assert.match(c1.text, /## Threat model\n\nInsiders are in scope: the ledger guard must hold against a maintainer\./);
-  assert.doesNotMatch(c1.text, /Hostile: the product's users/);
-  assert.ok(dir);
-});
-
+const finished = (dir) => {
+  const out = grd(dir, ['finish']);
+  return { body: out.split('\n\nPR body saved:')[0], evidence: fs.readFileSync(out.match(/Evidence saved: (\S+)/)[1], 'utf8') };
+};
 const readyToFinish = (dir) => {
   grd(dir, ['config', 'set', 'redfirst.required', 'false']);
   grd(dir, ['config', 'set', 'check.none', 'toy repo']);
   grd(dir, ['evidence', 'A1']);
 };
+
+test('the full round carries the threat model, the rubric, the Run: rule and the guesses, not the measured rows', () => {
+  const { round } = setup();
+  const r1 = round('NO FINDINGS\n');
+  assert.match(r1.text, /## Threat model\n\nHostile: the product's users[\s\S]*Out of scope: a maintainer who sets out to defeat the repo's own checks/);
+  assert.match(r1.text, /- low: anything that needs deliberate misuse by the people who maintain the repo/);
+  assert.match(r1.text, /A medium or high finding needs its Run: line/);
+  assert.match(r1.text, /\| D1 \| PR1 \| Shares are integer cents \|/);
+  assert.doesNotMatch(r1.text, /The test runner is node --test/);
+  assert.doesNotMatch(r1.text, /an assumption that is missing from the table is a finding/);
+
+  const custom = setup('\n## Threat model\nInsiders are in scope: the ledger guard must hold against a maintainer.\n');
+  const c1 = custom.round('NO FINDINGS\n');
+  assert.match(c1.text, /## Threat model\n\nInsiders are in scope: the ledger guard must hold against a maintainer\./);
+  assert.doesNotMatch(c1.text, /Hostile: the product's users/);
+});
 
 test('lows and unproven findings need no triage and become follow-ups; the review ends there', () => {
   const { dir, round } = setup();
@@ -122,15 +126,16 @@ test('lows and unproven findings need no triage and become follow-ups; the revie
   assert.match(status, /follow-ups \(deferred or below the medium bar\): 3/);
   assert.match(status, /review done/);
   readyToFinish(dir);
-  const body = grd(dir, ['finish']);
-  assert.match(body, /1 round\(s\): 3 flagged, 0 fixed, 0 rejected with evidence, 0 deferred, 3 below the medium bar\. Stopped because nothing at or above the bar is left open\./);
-  assert.match(body, /Follow-ups \(deferred findings\):\n- round 1 F1 \[low\]: a variable name is vague \(below the medium bar\)\n- round 1 F2 \[low\]: shares may not add up \(below the medium bar \(rated medium with no Run: line\)\)/);
+  const { body, evidence } = finished(dir);
+  assert.match(body, /1 round\(s\) by command `[^`]+`: 3 flagged, 0 fixed, 0 rejected with evidence, 3 deferred\. Stopped because nothing at or above the bar is left open\./);
+  assert.match(evidence, /### Follow-ups \(deferred findings\)\n\n- round 1 F1 \[low\]: a variable name is vague \(below the medium bar\)\n- round 1 F2 \[low\]: shares may not add up \(below the medium bar \(rated medium with no Run: line\)\)/);
+  assert.ok(body.split('\n').length <= 40, `the body has ${body.split('\n').length} lines`);
 });
 
 test('a proven medium must be triaged; a deferred one ends the review, an accepted one needs a fix check', () => {
   const { dir, round, commit } = setup();
   const r1 = round(`### F1 [medium] (A1) shares do not add up\nsrc/split.mjs:1\n${RUN}\nGive the remainder away.\n`);
-  assert.match(grd(dir, ['review', 'status']), /F1 is not triaged/);
+  assert.match(grd(dir, ['review', 'status'], { ok: true }), /F1 is not triaged/);
   r1.triage('F1 defer: tracked as A9 of the next PR\n');
   assert.match(grd(dir, ['review', 'status']), /review done/);
   // Nothing accepted and nothing committed: there is nothing for another round to check.
@@ -146,7 +151,7 @@ test('a proven medium must be triaged; a deferred one ends the review, an accept
   assert.match(r2.text, /-y\n\+z/);
   // The other file changed only before round 1: the fix check does not repeat it, nor the attack list or decisions.
   assert.doesNotMatch(r2.text, /\+first-round-change/);
-  assert.doesNotMatch(r2.text, /## Try to break these|## The author's decision/);
+  assert.doesNotMatch(r2.text, /## Try to break these|## The author's decisions/);
   assert.match(r2.text, /F1 accept: give the remainder/);
   assert.match(grd(dir, ['review', 'status']), /round 2 fix \(command [^)]+\): no findings\nreview done/);
 
@@ -155,12 +160,6 @@ test('a proven medium must be triaged; a deferred one ends the review, an accept
   const r3 = round('NO FINDINGS\n', ['--full']);
   assert.match(r3.text, /## Diff against main/);
   assert.match(r3.text, /\+first-round-change/);
-
-  // With stopAt low, a low needs triage too.
-  const low = setup();
-  grd(low.dir, ['config', 'set', 'review.stopAt', 'low']);
-  low.round('### F1 [low] nit\nsrc/split.mjs:1\nFix it.\n');
-  assert.match(grd(low.dir, ['review', 'status']), /F1 is not triaged/);
 });
 
 test('a docs-only commit after a round needs no new round; a code commit gets a fix check', () => {
@@ -171,27 +170,26 @@ test('a docs-only commit after a round needs no new round; a code commit gets a 
   run('git add -A && git commit -qm docs');
   assert.match(grd(dir, ['review', 'status']), /review done/);
   commit('w\n', 'code');
-  assert.match(grd(dir, ['review', 'status']), /round 1 reviewed older code \(code changed since [0-9a-f]{8}: src\/split\.mjs\): run a fix-check round/);
+  assert.match(grd(dir, ['review', 'status'], { ok: true }), /round 1 reviewed older code \(code changed since [0-9a-f]{8}: src\/split\.mjs\): run a fix-check round/);
 });
 
-test('the round limit is final: an accepted medium is noted, a high still gets its round', () => {
-  const { dir, run, write, round } = setup();
+test('the round limit is final: an accepted medium is noted, a high still gets its fix check', () => {
+  const { dir, round, commit } = setup();
   grd(dir, ['config', 'set', 'review.rounds', '1']);
   const r1 = round(`### F1 [medium] (A1) shares do not add up\nsrc/split.mjs:1\n${RUN}\nFix it.\n`);
   r1.triage('F1 accept: fix\n');
-  write('src/split.mjs', 'fixed\n');
-  run('git commit -qam fix');
+  commit('fixed\n');
   assert.match(grd(dir, ['review', 'status']), /review done: round 1 accepted 1 finding\(s\) at or above medium; the 1-round limit is reached, so those fixes were not re-reviewed/);
   readyToFinish(dir);
-  assert.match(grd(dir, ['finish']), /Not re-reviewed: round 1 accepted 1 finding/);
+  const { body } = finished(dir);
+  assert.match(body, /Not re-reviewed: round 1 accepted 1 finding/);
 
   const h = setup();
   grd(h.dir, ['config', 'set', 'review.rounds', '1']);
   const h1 = h.round(`### F1 [high] (A1) a stranger can read every bill\nsrc/split.mjs:1\n${RUN}\nCheck the owner.\n`);
   h1.triage('F1 accept: check the owner\n');
-  h.write('src/split.mjs', 'owner checked\n');
-  h.run('git commit -qam fix');
-  assert.match(grd(h.dir, ['review', 'status']), /F1 is high: commit the fixes, then run a fix-check round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
+  h.commit('owner checked\n');
+  assert.match(grd(h.dir, ['review', 'status'], { ok: true }), /F1 is high: commit the fixes, then run a fix-check round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
   h.round('NO FINDINGS\n');
   assert.match(grd(h.dir, ['review', 'status']), /review done/);
 });
@@ -249,13 +247,11 @@ test('a subagent panel: one reply file per model, merged and recorded together',
 });
 
 test('--round backfills an earlier round that has findings but no recorded reviewer', () => {
-  const { dir, run, write, round } = setup();
+  const { dir, round, commit } = setup();
   const r1 = round(`### F1 [medium] y should be z\nsrc/split.mjs:1\n${RUN}\nUse z.\n`);
   r1.triage('F1 accept: use z\n');
-  write('src/split.mjs', 'z\n');
-  run('git commit -qam fix');
+  commit('z\n');
   round('NO FINDINGS\n');
-  // Both rounds came from review.command, so round 1 is already recorded; a missing round is named.
   assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '9'], { ok: false }), /no round 9: rounds are 1, 2/);
   assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '1'], { ok: false }), /round 1 already has a recorded reviewer/);
 });

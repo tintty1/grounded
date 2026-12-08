@@ -149,8 +149,10 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   await grd(dir, ['shots', '--final', '--sizes', '375x700'], { ok: false });
   await grd(dir, ['shots', '--final']);
   const done = await grd(dir, ['finish']);
-  assert.match(done, /## Screens/);
-  assert.match(done, /Errors\/warnings per pass: 0\/0 → 0\/0 → final 0\/0/);
+  assert.match(done, /- Screens: 2 polish pass\(es\) judged by a second model, then final 0 errors/);
+  const evidence = fs.readFileSync(done.match(/Evidence saved: (\S+)/)[1], 'utf8');
+  assert.match(evidence, /### Screens/);
+  assert.match(evidence, /Errors\/warnings per pass: 0\/0 → 0\/0 → final 0\/0/);
 
   // Changing the sizes after the final run makes it no longer match.
   await grd(dir, ['config', 'set', 'ui.sizes', '375x700']);
@@ -186,7 +188,7 @@ test('light mode skips the polish passes but still needs clean final screens', {
   assert.doesNotMatch(refused, /passes done/);
   await grd(dir, ['shots', '--final']);
   const done = await grd(dir, ['finish']);
-  assert.match(done, /No polish passes \(light mode\)\. Final screens: 0 errors/);
+  assert.match(fs.readFileSync(done.match(/Evidence saved: (\S+)/)[1], 'utf8'), /No polish passes \(light mode\)\. Final screens: 0 errors/);
 });
 
 test('expected API failures warn, redirects fail, screen-reader text and labeled checkboxes pass', { skip }, async () => {

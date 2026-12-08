@@ -166,16 +166,22 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   const fixCheck = fs.readFileSync(grd(dir, ['review', 'prompt']).match(/round 2: (\S+)/)[1], 'utf8');
   assert.match(fixCheck, /You are checking fixes[\s\S]*Round 1: the findings and the author's answers[\s\S]*F1 defer: callers never pass 0/);
   grd(dir, ['review', 'run']);
-  const done = grd(dir, ['finish']);
-  assert.match(done, /pass at [0-9a-f]{8}/);
-  assert.match(done, /Reviewers: the guesses come first/);
-  assert.match(done, /2 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred, 0 below the medium bar\. Stopped because the last round found nothing\./);
-  assert.match(done, /Reviewed by: round 1 \(full\) command `cat > \/dev\/null; cat [^`]+`; round 2 \(fix\) command/);
-  assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 flagged[^\n]*\(model model-b\)/);
-  assert.match(done, /## Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
-  assert.match(done, /Secret scan of the diff: no hits/);
+  const out = grd(dir, ['finish']);
+  const done = out.split('\n\nPR body saved:')[0];
+  const evidence = fs.readFileSync(out.match(/Evidence saved: (\S+)/)[1], 'utf8');
+  assert.ok(done.split('\n').length <= 40, `the PR body has ${done.split('\n').length} lines`);
+  assert.match(done, /- Asks: A1 proven at [0-9a-f]{8}/);
+  assert.match(done, /## Guesses for reviewers[\s\S]*- D1: Round down and give the remainder to the first people \(costly to undo; tripwire: a warning log in split\(\) when callers sum shares themselves\)/);
+  assert.match(done, /2 round\(s\) by command `cat > \/dev\/null; cat [^`]+`: 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred\. Stopped because the last round found nothing\./);
+  assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 changed the plan \(model model-b\)\./);
+  assert.match(done, /- Checks: unit pass at [0-9a-f]{8}/);
+  assert.match(done, /- Secret scan: no hits/);
+  assert.match(done, /- Red first: `node --test` failed on the base with "LOST_CENTS" and passes at [0-9a-f]{8}/);
+  assert.match(done, /Evidence, decisions, deferred findings and logs: `pr-evidence-PR1\.md` \(posted as a PR comment\)\./);
   assert.doesNotMatch(done, /Light mode/);
-  assert.match(done, /failed on the base .* with "LOST_CENTS"/);
+  assert.match(evidence, /### Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
+  assert.match(evidence, /Reviewed by: round 1 \(full\) command `cat > \/dev\/null; cat [^`]+`; round 2 \(fix\) command/);
+  assert.match(evidence, /- round 1 F1 \[medium\]: split\(1, 0\) divides by zero \(callers never pass 0 today/);
   assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok/);
 
   // Editing the plan after the pre-mortem does not reopen it. Growing it does: a new ask or PR needs the owner's yes.
@@ -244,9 +250,9 @@ test('light mode: one round, and an accepted low needs no second one', () => {
   grd(dir, ['review', 'run']);
   // A low is below the bar: accepting it is the author's choice and opens no round.
   fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), 'F1 accept: use z\n');
-  const body = grd(dir, ['finish']);
-  assert.match(body, /\*\*Light mode: no plan pre-mortem and no polish passes/);
-  assert.match(body, /No check commands are configured for this repo\. Opted out with `check\.none`: toy repo with no test runner\./);
+  const out = grd(dir, ['finish']);
+  assert.match(out, /\*\*Light mode: no plan pre-mortem and no polish passes/);
+  assert.match(out, /- Checks: none configured \(toy repo with no test runner\)/);
 });
 
 test('independent PRs are built side by side in worktrees: one feature, one PR per branch, After waits', () => {

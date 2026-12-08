@@ -51,6 +51,12 @@ function grd(dir, args, { ok = true, env = {} } = {}) {
   return out;
 }
 
+// finish prints the PR body; the tables are in the evidence file it names.
+const finished = (dir) => {
+  const out = grd(dir, ['finish']);
+  return { body: out.split('\n\nPR body saved:')[0], evidence: fs.readFileSync(out.match(/Evidence saved: (\S+)/)[1], 'utf8') };
+};
+
 const PLAN = `# Feature: Split a bill
 
 ## Brief
@@ -125,8 +131,9 @@ test('check gate: configured commands must pass at HEAD on a clean tree, and a r
   grd(dir, ['evidence', 'A1']);
   grd(dir, ['review', 'prompt']);
   grd(dir, ['review', 'run']);
-  const body = grd(dir, ['finish']);
-  assert.match(body, /\| unit \| `test -f src\/split\.mjs` \| pass at [0-9a-f]{8} \|\n\| lint \|[^\n]*\n\| typecheck \| `test -d src` \| pass/);
+  const { body, evidence } = finished(dir);
+  assert.match(evidence, /\| unit \| `test -f src\/split\.mjs` \| pass at [0-9a-f]{8} \|\n\| lint \|[^\n]*\n\| typecheck \| `test -d src` \| pass/);
+  assert.match(body, /- Checks: unit pass, lint pass, typecheck pass at [0-9a-f]{8}/);
   assert.match(body, /Contract changes declared in the plan: adds export split\(total, n\)/);
 
   // A later commit makes it stale.
@@ -154,9 +161,9 @@ test('reviewer provenance: record needs findings.md, refuses twice, and refuses 
   grd(dir, ['config', 'set', 'review.sameModelOk', 'only one model on this machine']);
   assert.match(grd(dir, ['review', 'record', '--model', 'claude-opus-4-5']), /round 1 \(model claude-opus-4-5\): NO FINDINGS\nwarning: every reviewer/);
   assert.match(grd(dir, ['review', 'record', '--model', 'x'], { ok: false }), /already has a recorded reviewer/);
-  const body = grd(dir, ['finish']);
+  const { body, evidence } = finished(dir);
   assert.match(body, /Reviewed by the builder's own model: only one model on this machine\./);
-  assert.match(body, /Reviewed by: round 1 \(full\) model claude-opus-4-5\./);
+  assert.match(evidence, /Reviewed by: round 1 \(full\) model claude-opus-4-5\./);
   assert.doesNotMatch(body, /Plan pre-mortem/);
   assert.equal(sameModelWarning({ kind: 'model', model: 'gpt-5' }, 'claude-opus-4-5'), null);
   assert.match(sameModelWarning({ kind: 'command', command: 'claude -p --model claude-opus-4-5' }, 'claude-opus-4-5'), /not independent/);
@@ -217,8 +224,9 @@ test('secret scan: a key or a .env file in the diff blocks finish until it is re
   grd(dir, ['evidence', 'A1']);
   grd(dir, ['review', 'prompt']);
   grd(dir, ['review', 'run']);
-  const body = grd(dir, ['finish']);
-  assert.match(body, /Secret scan of the diff: 2 hit\(s\), all marked as not secrets by the author\.\n- `\.env` env file added: local dev defaults[^\n]*\n- `src\/aws\.mjs` AWS access key: the documented AWS example key/);
+  const { body, evidence } = finished(dir);
+  assert.match(body, /- Secret scan: 2 hit\(s\), each marked as not a secret/);
+  assert.match(evidence, /Secret scan of the diff: 2 hit\(s\), all marked as not secrets by the author\.\n- `\.env` env file added: local dev defaults[^\n]*\n- `src\/aws\.mjs` AWS access key: the documented AWS example key/);
   // The mark follows the text, not the line: moving the line keeps it, changing the key does not.
   write('src/aws.mjs', `// moved\nexport const id = "${key}";\n`);
   run('git commit -qam move');
@@ -271,11 +279,12 @@ test('new dependencies: each one is looked up on its registry; missing or unveri
   grd(dir, ['evidence', 'A1']);
   grd(dir, ['review', 'prompt']);
   grd(dir, ['review', 'run']);
-  const body = grd(dir, ['finish']);
-  assert.match(body, /## New dependencies\n\n\| Dependency \| Manifest \| Registry check \|/);
-  assert.match(body, /\| npm:left-pad \| `package\.json` \| found \(npm answered 200\) \|/);
-  assert.match(body, /\| npm:@scope\/made-up-pkg \| `package\.json` \| NOT VERIFIED \(npm answered 404\); author says: private package in our registry \|/);
-  assert.match(body, /\| npm:slow-pkg \| `package\.json` \| NOT VERIFIED \(no answer from npm in 500 ms\); author says: npm was down/);
+  const { body, evidence } = finished(dir);
+  assert.match(body, /- New dependencies: 10, not verified on their registry: crates:made-up-crate, npm:@scope\/made-up-pkg, npm:slow-pkg and 1 more/);
+  assert.match(evidence, /### New dependencies\n\n\| Dependency \| Manifest \| Registry check \|/);
+  assert.match(evidence, /\| npm:left-pad \| `package\.json` \| found \(npm answered 200\) \|/);
+  assert.match(evidence, /\| npm:@scope\/made-up-pkg \| `package\.json` \| NOT VERIFIED \(npm answered 404\); author says: private package in our registry \|/);
+  assert.match(evidence, /\| npm:slow-pkg \| `package\.json` \| NOT VERIFIED \(no answer from npm in 500 ms\); author says: npm was down/);
 });
 
 test('manifest parsers and the registry lookup', async () => {
