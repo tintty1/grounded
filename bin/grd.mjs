@@ -15,8 +15,8 @@ import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, re
 import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
-  currentFeature, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
-  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, toRepoPath, writeState,
+  currentBranch, currentFeature, currentPr, defaultBaseRef, ensureExcluded, fail, gdDir, GdError, git, joinCommand, nowIso,
+  parseArgs, readConfig, readState, repoRoot, setConfig, short, staleReason, startedPrs, toRepoPath, writeState,
 } from '../lib/util.mjs';
 
 const HELP = `grd: plan, investigate, prove and review a feature in small PRs
@@ -28,9 +28,10 @@ Feature
                                        no polish passes, one review round
   grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
   grd plan path                         print the plan file path
-  grd pr start <PRn> [--base <ref>]     work on one PR of the plan; base defaults to main/master.
-                                       Refuses until the plan review (pre-mortem) is done, unless --light
-  grd status                            where the feature and the PR stand, and the next step
+  grd pr start <PRn> [--base <ref>]     work on one PR of the plan on this branch. Base: the branch of the PR its
+                                       After: line names, else main/master. PRs with no After: line can be built
+                                       at once, each in its own worktree. Refuses until the plan review is done, unless --light
+  grd status                            where the feature and this branch's PR stand, PRs in flight, the next step
 
 Understanding
   grd investigate open "<question>" [--timebox 30]
@@ -205,10 +206,22 @@ const COMMANDS = {
         const p = planReviewProblem(dir, readConfig(root).review.rounds, readConfig(root).review.stopAt);
         if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
       }
-      const base = a.flags.base || defaultBaseRef(root);
+      const branch = currentBranch(root);
+      if (branch === 'HEAD') fail('check out a branch for this PR first: its state is kept per branch');
+      // A PR built on another PR starts from that PR's branch; one with no After line starts from trunk.
+      const started = startedPrs(state);
+      const parents = pr.after.map((id) => {
+        const s = started.find((x) => x.pr === id && x.branch);
+        if (!s && !a.flags.base) fail(`${pr.id} comes after ${id}: start ${id} on its branch first, or pass --base`);
+        return s?.branch;
+      });
+      if (!a.flags.base && parents.length > 1) fail(`${pr.id} comes after ${pr.after.join(' and ')}: pass --base <the branch that holds both>`);
+      const base = a.flags.base || parents[0] || defaultBaseRef(root);
       git(root, ['rev-parse', '--verify', base]);
-      writeState(dir, { ...state, pr: pr.id, base, prStarted: nowIso() });
-      print(`${pr.id}: ${pr.title}\nbase ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}${pr.api ? `\napi ${pr.api}` : ''}${state.light ? '\nlight mode' : ''}`);
+      const { pr: _pr, base: _base, prStarted: _started, ...rest } = state;
+      const prs = { ...(state.prs || {}), [branch]: { pr: pr.id, base, prStarted: nowIso() } };
+      writeState(dir, { ...rest, prs });
+      print(`${pr.id}: ${pr.title}\nbranch ${branch}, base ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}${pr.api ? `\napi ${pr.api}` : ''}${state.light ? '\nlight mode' : ''}`);
     },
   }),
 
@@ -223,20 +236,25 @@ const COMMANDS = {
       print(`plan: ${planErrors.length} problem(s), first: ${planErrors[0]}`);
       return print('next: finish the plan, then `grd plan check`');
     }
+    const cur = currentPr(root, state);
+    const started = startedPrs(state);
     if (!state.light) {
       const planReview = reviewState(null, dir, 'plan', config.review.rounds, config.review.stopAt);
       print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
-      if (!planReview.done && !state.pr) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
+      if (!planReview.done && !started.length) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
     }
+    if (started.length) print(`PRs started: ${started.map((s) => `${s.pr}${s.branch ? ` on ${s.branch}` : ''}`).join(', ')}`);
+    const ready = plan.prs.filter((p) => !started.some((s) => s.pr === p.id) && p.after.every((d) => started.some((s) => s.pr === d)));
+    if (ready.length) print(`can start now: ${ready.map((p) => `${p.id}${p.after.length ? ` (on ${p.after.join(', ')})` : ' (from trunk, in its own worktree)'}`).join(', ')}`);
     const open = listInvestigations(dir).filter((i) => !i.closed);
     for (const i of open) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
     const decisions = readDecisions(dir);
     const guesses = decisions.filter((d) => d.confidence === 'guess');
     if (decisions.length) print(`decisions ${decisions.length}, guesses ${guesses.length}, due a grade ${dueGuesses(decisions, config.guessReviewDays).length}`);
-    if (!state.pr) return print(`next: \`grd pr start ${plan.prs[0].id}\``);
+    if (!cur) return print(`next: \`grd pr start ${(ready[0] || plan.prs[0]).id}\` on a branch for it`);
     const { pr, asks, base } = prContext(root, dir);
     const proven = asks.filter((a) => {
-      const r = readEvidence(dir, a.id);
+      const r = readEvidence(dir, pr.id, a.id);
       return r && r.exit === 0 && !r.dirty && r.cmd === a.proof && !staleReason(root, r.sha);
     });
     print(`${pr.id} ${pr.title}: ${proven.length}/${asks.length} asks proven`);
@@ -257,7 +275,7 @@ const COMMANDS = {
     open(root, argv) {
       const a = parseArgs(argv);
       const { dir } = currentFeature(root);
-      const { id, card } = openInvestigation(dir, a._.join(' '), a.flags.timebox || 30, readState(dir).pr || null);
+      const { id, card } = openInvestigation(dir, a._.join(' '), a.flags.timebox || 30, currentPr(root, readState(dir))?.pr || null);
       print(`${id} opened. Fill the card before reading code: ${card}`);
     },
     check(root, argv) {
@@ -319,7 +337,7 @@ const COMMANDS = {
     add(root, argv) {
       const a = parseArgs(argv);
       const { dir } = currentFeature(root);
-      const id = addDecision(dir, { pr: readState(dir).pr, decision: a._.join(' '), why: a.flags.why, confidence: a.flags.confidence, reverse: a.flags.reverse, tripwire: a.flags.tripwire });
+      const id = addDecision(dir, { pr: currentPr(root, readState(dir))?.pr, decision: a._.join(' '), why: a.flags.why, confidence: a.flags.confidence, reverse: a.flags.reverse, tripwire: a.flags.tripwire });
       print(`${id} logged`);
       if (a.flags.confidence === 'guess' && a.flags.reverse === 'costly') print(`put "${marker(dir, id)}" in the tripwire's log line, metric or assert; finish checks that it is in the code`);
     },
@@ -346,11 +364,12 @@ const COMMANDS = {
     const askId = a._[0];
     if (!askId) fail('grd evidence <An> [-- <command>]');
     const { dir } = currentFeature(root);
+    const { pr } = prContext(root, dir);
     const ask = readPlan(dir).asks.find((x) => x.id === askId);
     if (!ask) fail(`${askId} is not an ask in the plan`);
     const cmd = a.rest?.length ? joinCommand(a.rest) : ask.proof;
     if (!cmd) fail(`${askId} has no proof in the plan`);
-    const { rec, out } = runEvidence(root, dir, askId, cmd);
+    const { rec, out } = runEvidence(root, dir, pr.id, askId, cmd);
     print(out.split('\n').slice(-15).join('\n'));
     print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
     if (rec.wrote.length) print(`note: the proof writes files git sees (${rec.wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);

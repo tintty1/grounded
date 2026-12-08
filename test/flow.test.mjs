@@ -242,6 +242,37 @@ test('at the round limit, an accepted finding still needs a round that sees the 
   assert.match(body, /No check commands are configured for this repo\. Opted out with `check\.none`: toy repo with no test runner\./);
 });
 
+test('independent PRs are built side by side in worktrees: one feature, one PR per branch, After waits', () => {
+  const { dir, run, write } = repo();
+  write('src/split.mjs', 'x\n');
+  run('git add -A && git commit -qm base');
+  grd(dir, ['init', 'split-bill', '--light']);
+  const planFile = grd(dir, ['plan', 'path']).trim();
+  const prs = (third) => PLAN.replace('Proof: \`node --test\`', 'Proof: \`true\`').replace('## Out of scope', `- PR2: tips\n  Asks: A1\n  Files: src/tips.mjs\n- PR3: totals\n  Asks: A1\n  Files: src/total.mjs\n  After: ${third}\n\n## Out of scope`);
+  fs.writeFileSync(planFile, prs('PR3'));
+  assert.match(grd(dir, ['plan', 'check'], { ok: false }), /PR3 comes after PR3, which is itself/);
+  fs.writeFileSync(planFile, prs('PR1').replace('Files: src/split.mjs, test/', 'Files: src/split.mjs, test/\n  After: PR3'));
+  assert.match(grd(dir, ['plan', 'check'], { ok: false }), /the After lines go in a circle: PR1 → PR3 → PR1/);
+  fs.writeFileSync(planFile, prs('PR1'));
+  grd(dir, ['plan', 'check']);
+
+  run('git checkout -qb split/pr1');
+  grd(dir, ['pr', 'start', 'PR1']);
+  const other = `${dir}-pr2`;
+  run(`git worktree add -q ${other} -b split/pr2 main`);
+  assert.match(grd(other, ['pr', 'start', 'PR2']), /branch split\/pr2, base main/);
+  assert.equal(fs.existsSync(path.join(other, '.grounded')), false);
+  // The proof recorded in one worktree is not the other PR's evidence.
+  grd(other, ['evidence', 'A1']);
+  assert.match(grd(other, ['status']), /PRs started: PR1 on split\/pr1, PR2 on split\/pr2\ncan start now: PR3 \(on PR1\)[\s\S]*PR2 tips: 1\/1 asks proven/);
+  assert.match(grd(dir, ['status']), /PR1 split function: 0\/1 asks proven/);
+  // PR3 comes after PR1: it starts on PR1's branch.
+  run('git checkout -qb split/pr3 split/pr1');
+  assert.match(grd(dir, ['pr', 'start', 'PR3']), /branch split\/pr3, base split\/pr1/);
+  run('git checkout -q split/pr1');
+  assert.match(grd(dir, ['status']), /PR1 split function/);
+});
+
 test('investigations can be dropped when no answer would change the choice', () => {
   const { dir, run, write } = repo();
   write('a.txt', 'a\n');
