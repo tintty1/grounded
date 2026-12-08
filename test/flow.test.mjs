@@ -87,7 +87,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   grd(dir, ['config', 'set', 'builder.model', 'model-a']);
   assert.match(grd(dir, ['review', 'record', '--model', 'model-a', '--plan']), /warning: the reviewer \(model model-a\) looks like the builder model/);
   grd(dir, ['review', 'record', '--model', 'model-b', '--plan'], { ok: false });
-  assert.match(grd(dir, ['review', 'status', '--plan']), /round 1 \(model model-a\): no findings\nreview done/);
+  assert.match(grd(dir, ['review', 'status', '--plan']), /round 1 full \(model model-a\): no findings\nreview done/);
   assert.match(grd(dir, ['status']), /plan review: 1 round\(s\), done/);
 
   run('git checkout -qb split');
@@ -122,7 +122,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
     /ASSUMPTION split-bill-D1/,
   );
 
-  // Review: round 1 has a finding, an unjustified reject is refused, round 2 is clean.
+  // Review: round 1 has a finding, an unjustified reject is refused, a deferral ends the review.
   const reply = path.join(dir, '..', `reply-${path.basename(dir)}.txt`);
   fs.writeFileSync(reply, '### F1 [medium] split(1, 0) divides by zero\nsrc/split.mjs:1\nGuard n > 0.\n');
   grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
@@ -144,17 +144,16 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(grd(dir, ['review', 'status']), /without `evidence:`/);
   grd(dir, ['review', 'prompt'], { ok: false });
   fs.writeFileSync(triage, 'F1 defer: callers never pass 0 today; add a guard with the people picker\n');
-  fs.writeFileSync(reply, 'Checked F1 deferral. NO FINDINGS is my verdict:\n\nNO FINDINGS\n');
-  assert.match(fs.readFileSync(grd(dir, ['review', 'prompt']).match(/round 2: (\S+)/)[1], 'utf8'), /Round 1: your findings/);
-  assert.match(grd(dir, ['review', 'run']), /NO FINDINGS/);
+  assert.match(grd(dir, ['review', 'status']), /review done/);
+  assert.match(grd(dir, ['review', 'prompt'], { ok: false }), /nothing to check/);
 
   assert.match(grd(dir, ['finish'], { ok: false }), /D1: the tripwire is not in the code/);
   write('src/split.mjs', fs.readFileSync(path.join(dir, 'src/split.mjs'), 'utf8') + '// ASSUMPTION split-bill-D1: remainder goes to the first people\n');
   run('git commit -qam "tripwire"');
-  // The commit came after review round 2, after the proof, after the checks and after red-first.
+  // The commit came after review round 1, after the proof, after the checks and after red-first.
   const after = grd(dir, ['finish'], { ok: false });
   assert.match(after, /A1: stale: code changed/);
-  assert.match(after, /round 2 reviewed older code/);
+  assert.match(after, /round 1 reviewed older code[^\n]*run a fix-check round/);
   assert.match(after, /check: stale \(code changed/);
   assert.doesNotMatch(after, /red-first/);
   // One command runs once: the proof and check.unit are both `node --test`. A second prove reuses the pass.
@@ -162,13 +161,14 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(grd(dir, ['prove']), /A1: exit 0 \(reused: passed at this commit before\)/);
   assert.match(grd(dir, ['evidence', 'A1']), /A1: exit 0 at [0-9a-f]{8} \(reused: it passed at this commit before\)/);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
-  grd(dir, ['review', 'prompt']);
+  const fixCheck = fs.readFileSync(grd(dir, ['review', 'prompt']).match(/round 2: (\S+)/)[1], 'utf8');
+  assert.match(fixCheck, /You are checking fixes[\s\S]*Round 1: the findings and the author's answers[\s\S]*F1 defer: callers never pass 0/);
   grd(dir, ['review', 'run']);
   const done = grd(dir, ['finish']);
   assert.match(done, /pass at [0-9a-f]{8}/);
   assert.match(done, /Reviewers: the guesses come first/);
-  assert.match(done, /3 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred/);
-  assert.match(done, /Reviewed by: round 1 command `cat > \/dev\/null; cat [^`]+`; round 2 command/);
+  assert.match(done, /2 round\(s\): 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred, 0 below the medium bar\. Stopped because the last round found nothing\./);
+  assert.match(done, /Reviewed by: round 1 \(full\) command `cat > \/dev\/null; cat [^`]+`; round 2 \(fix\) command/);
   assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 flagged[^\n]*\(model model-a\)/);
   assert.match(done, /## Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
   assert.match(done, /Secret scan of the diff: no hits/);

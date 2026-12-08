@@ -1,5 +1,5 @@
-// Review rounds that end: the threat model and severity rubric in the prompt, lows that need no triage, delta rounds
-// from round 2, the whole decision table, and a round limit that is final except for a high.
+// Review rounds that end: the threat model and severity rubric in the prompt, lows that need no triage, round 2 on
+// checks the fixes, the whole decision table, and a round limit that is final except for a high.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -76,13 +76,17 @@ function setup(planExtra) {
   write('src/split.mjs', 'y\n');
   write('src/other.mjs', 'first-round-change\n');
   run('git commit -qam work');
-  const round = (text) => {
+  const round = (text, args = []) => {
     fs.writeFileSync(reply, text);
-    const ask = grd(dir, ['review', 'prompt']).match(/round \d+: (\S+)/)[1];
+    const ask = grd(dir, ['review', 'prompt', ...args]).match(/round \d+: (\S+)/)[1];
     grd(dir, ['review', 'run']);
     return { ask, text: fs.readFileSync(ask, 'utf8'), triage: (t) => fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), t) };
   };
-  return { dir, run, write, reply, round };
+  const commit = (content, msg = 'fix') => {
+    write('src/split.mjs', content);
+    run(`git commit -qam ${msg}`);
+  };
+  return { dir, run, write, reply, round, commit };
 }
 
 test('the prompt carries the threat model and the rubric; the plan section replaces the default', () => {
@@ -119,18 +123,34 @@ test('lows need no triage and become follow-ups; the review ends there', () => {
   assert.match(body, /Follow-ups \(deferred findings\):\n- round 1 F1 \[low\]: a variable name is vague \(below the medium bar\)/);
 });
 
-test('a medium (or unrated) finding must be triaged; a deferred one ends the review, an accepted one needs another round', () => {
-  const { dir, run, write, round } = setup();
-  const r1 = round('### F1 an unrated finding\nsrc/split.mjs:1\nFix it.\n');
+test('a medium (or unrated) finding must be triaged; a deferred one ends the review, an accepted one needs a fix check', () => {
+  const { dir, round, commit } = setup();
+  const r1 = round('### F1 an unrated finding\nsrc/split.mjs:1\nGive the remainder away.\n');
   assert.match(grd(dir, ['review', 'status']), /F1 is not triaged/);
   r1.triage('F1 defer: tracked as A9 of the next PR\n');
   assert.match(grd(dir, ['review', 'status']), /review done/);
-  r1.triage('F1 accept: fix it\n');
-  assert.match(grd(dir, ['review', 'status']), /round 1 accepted 1 finding\(s\) at or above medium: commit the fixes, then run another round/);
-  write('src/split.mjs', 'z\n');
-  run('git commit -qam fix');
-  round('NO FINDINGS\n');
-  assert.match(grd(dir, ['review', 'status']), /review done/);
+  // Nothing accepted and nothing committed: there is nothing for another round to check.
+  assert.match(grd(dir, ['review', 'prompt'], { ok: false }), /nothing to check: round 1 accepted nothing/);
+
+  r1.triage('F1 accept: give the remainder to the first shares\n');
+  assert.match(grd(dir, ['review', 'status']), /round 1 accepted 1 finding\(s\) at or above medium: commit the fixes, then run a fix-check round/);
+  assert.match(grd(dir, ['review', 'prompt'], { ok: false }), /nothing was committed since: commit the fixes first/);
+  commit('z\n');
+  const r2 = round('F1 landed (src/split.mjs:1).\n\nNO FINDINGS\n');
+  assert.match(r2.text, /You are checking fixes, not reviewing the change again/);
+  assert.match(r2.text, /## Changes since round 1 \([0-9a-f]{8}\.\.[0-9a-f]{8}\)/);
+  assert.match(r2.text, /-y\n\+z/);
+  // The other file changed only before round 1: the fix check does not repeat it, nor the attack list or decisions.
+  assert.doesNotMatch(r2.text, /\+first-round-change/);
+  assert.doesNotMatch(r2.text, /## Try to break these|## The author's decision/);
+  assert.match(r2.text, /F1 accept: give the remainder/);
+  assert.match(grd(dir, ['review', 'status']), /round 2 fix \(command [^)]+\): no findings\nreview done/);
+
+  // --full asks for a full review again.
+  commit('zz\n', 'again');
+  const r3 = round('NO FINDINGS\n', ['--full']);
+  assert.match(r3.text, /## Diff against main/);
+  assert.match(r3.text, /\+first-round-change/);
 
   // With stopAt low, a low needs triage too.
   const low = setup();
@@ -139,30 +159,15 @@ test('a medium (or unrated) finding must be triaged; a deferred one ends the rev
   assert.match(grd(low.dir, ['review', 'status']), /F1 is not triaged/);
 });
 
-test('from round 2 the prompt holds the changes since the last round; --full holds the whole diff', () => {
-  const { dir, run, write, round, reply } = setup();
-  const r1 = round('### F1 [medium] y should be z\nsrc/split.mjs:1\nUse z.\n');
-  assert.match(r1.text, /## Diff against main/);
-  r1.triage('F1 accept: use z\n');
-  write('src/split.mjs', 'z\n');
-  run('git commit -qam fix');
-  const r2 = round('NO FINDINGS\n');
-  assert.match(r2.text, /## Changes since round 1 \([0-9a-f]{8}\.\.[0-9a-f]{8}\)/);
-  assert.match(r2.text, /-y\n\+z/);
-  // The other file changed only before round 1: its hunk is not repeated, the stat still names it.
-  assert.doesNotMatch(r2.text, /\+first-round-change/);
-  assert.match(r2.text, /src\/other\.mjs/);
-  assert.match(r2.text, /a further variant of a deferred low is still low/);
+test('a docs-only commit after a round needs no new round; a code commit gets a fix check', () => {
+  const { dir, round, write, run, commit } = setup();
+  round('NO FINDINGS\n');
+  write('docs/split.md', 'how to split\n');
+  write('README.md', 'readme\n');
+  run('git add -A && git commit -qm docs');
   assert.match(grd(dir, ['review', 'status']), /review done/);
-
-  // --full gives the whole diff again.
-  fs.writeFileSync(reply, 'NO FINDINGS\n');
-  write('src/split.mjs', 'zz\n');
-  run('git commit -qam again');
-  const ask = grd(dir, ['review', 'prompt', '--full']).match(/round \d+: (\S+)/)[1];
-  const text = fs.readFileSync(ask, 'utf8');
-  assert.match(text, /## Diff against main/);
-  assert.match(text, /\+first-round-change/);
+  commit('w\n', 'code');
+  assert.match(grd(dir, ['review', 'status']), /round 1 reviewed older code \(code changed since [0-9a-f]{8}: src\/split\.mjs\): run a fix-check round/);
 });
 
 test('the round limit is final: an accepted medium is noted, a high still gets its round', () => {
@@ -182,7 +187,7 @@ test('the round limit is final: an accepted medium is noted, a high still gets i
   h1.triage('F1 accept: check the owner\n');
   h.write('src/split.mjs', 'owner checked\n');
   h.run('git commit -qam fix');
-  assert.match(grd(h.dir, ['review', 'status']), /F1 is high: commit the fixes, then run another round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
+  assert.match(grd(h.dir, ['review', 'status']), /F1 is high: commit the fixes, then run a fix-check round \(`grd review prompt`\)\. A high fix gets one even past the 1-round limit/);
   h.round('NO FINDINGS\n');
   assert.match(grd(h.dir, ['review', 'status']), /review done/);
 });

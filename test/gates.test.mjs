@@ -148,7 +148,7 @@ test('reviewer provenance: record needs findings.md, refuses twice, and warns wh
   assert.match(rec, /round 1 \(model claude-opus-4-5\): NO FINDINGS\nwarning: the reviewer \(model claude-opus-4-5\) looks like the builder model/);
   assert.match(grd(dir, ['review', 'record', '--model', 'x'], { ok: false }), /already has a recorded reviewer/);
   const body = grd(dir, ['finish']);
-  assert.match(body, /Reviewed by: round 1 model claude-opus-4-5\./);
+  assert.match(body, /Reviewed by: round 1 \(full\) model claude-opus-4-5\./);
   assert.doesNotMatch(body, /Plan pre-mortem/);
   assert.equal(sameModelWarning({ kind: 'model', model: 'gpt-5' }, 'claude-opus-4-5'), null);
   assert.match(sameModelWarning({ kind: 'command', command: 'claude -p --model claude-opus-4-5' }, 'claude-opus-4-5'), /not independent/);

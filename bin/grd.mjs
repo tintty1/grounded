@@ -63,7 +63,8 @@ Proof
 
 Review
   grd review prompt [--plan] [--full]   write the reviewer's prompt for the next round (--plan: the pre-mortem).
-                                       From round 2 it holds the changes since the last round; --full: the whole diff
+                                       Round 1 is a full review; later rounds check the fixes in the changes since
+                                       the last round. --full: a full review again
   grd review run [--plan]               pipe it to review.command and save findings.md
   grd review record --model <id> [--plan] [--round <n>]
                                        a subagent reviewed: findings.md is saved, record which model wrote it
@@ -442,13 +443,14 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const threat = readPlan(dir).sections['Threat model'] || '';
       const stopAt = readConfig(root).review.stopAt;
+      const kindNote = (r) => (r.kind === 'fix' ? '\nThis is a fix check: the reviewer gets the last findings, your answers and the changes since.' : '');
       if (a.flags.plan) {
         const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat, stopAt });
         return print(`plan review round ${r.n}: ${r.ask}`);
       }
       const { pr, asks, base } = prContext(root, dir);
       const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full, stopAt });
-      print(`round ${r.n}: ${r.ask}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
+      print(`round ${r.n}: ${r.ask}${kindNote(r)}\nGive this file, and only this file, to a reviewer on a different model. Save its reply as ${path.join(r.dir, 'findings.md')}, then \`grd review record --model <its model id>\``);
     },
     run(root, argv) {
       const a = parseArgs(argv, ['plan']);
@@ -474,7 +476,7 @@ const COMMANDS = {
       const config = readConfig(root);
       const s = reviewState(a.flags.plan ? null : root, dir, scope, reviewOptions(config, { light: state.light && !a.flags.plan }));
       if (!s.rounds.length) return print('no rounds yet');
-      for (const r of s.rounds) print(`round ${r.n} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
+      for (const r of s.rounds) print(`round ${r.n} ${r.kind} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       if (s.followups.length) print(`follow-ups (deferred or below the ${s.stopAt} bar): ${s.followups.length}`);
       print(s.done ? `review done${s.unreviewed ? `: ${s.unreviewed}` : ''}` : `review not done: ${s.blocker}`);
     },
