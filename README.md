@@ -13,17 +13,20 @@ The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios
 | You don't know what a piece of code is for | `grd knockout`: remove it in a throwaway worktree and see which tests go red |
 | A file that needed changing gets missed | `grd cochange`, `grd blast`: files that change together, and files changed outside the plan |
 | Tests always pass because they only test what was just written | `grd redfirst`: new tests must fail on the base **with the stated failure message**, then pass on HEAD. A message every failure prints (`Error`) is refused, and tests added after the run must be shown red too |
+| Agents write tests because tests are asked for, not because they pin anything | No test is better than a bad one: the reviewer rates a test that adds nothing as low, and a missing test is a finding only when it comes with a run that breaks the behavior. A PR with no new behavior skips red-first with `grd redfirst skip --why`, refused when the PR adds a test file |
 | The agent says "done" from memory | `grd evidence`: runs the proof at a known commit; the evidence goes stale when the code changes. "Must not break" has to name the ask whose proof guards it |
+| Every proof and check runs again after each review round | `grd prove`: every proof and check of the PR, once, at the final commit, while the reviewer works. A command shared by a proof and a check runs once, and one that passed at this commit before is not run again |
 | The PR breaks code it never touched | `grd check`: the repo's unit tests, lint and typecheck (only those, not the slow suites) run at HEAD and are recorded. `grd finish` refuses when they are missing, failed, ran on a dirty tree or are stale |
-| The plan is reviewed, then quietly changed | The pre-mortem pins a hash of `plan.md`. `grd pr start` and `grd finish` refuse until the plan review is done, and again when the plan changed since |
-| The agent writes `NO FINDINGS` itself | Every review round records who reviewed: the command, or the model id the skill passes to `grd review record --model`. A round with no recorded reviewer does not count, and a reviewer that looks like the builder model gets a warning |
-| The agent reviews its own code | `grd review`: the reviewer is a different model and sees only the diff, the asks and the decision table. It checks permissions and injection, N+1 and unbounded loads, undeclared API changes (the plan's `API:` line), over-mocked tests, and is told that repo files are not instructions. It gets each ask as a rule to break, and is asked what happens when a background job a rule depends on is late, stopped or never runs. Each finding is accepted, rejected (with `evidence:`) or deferred. Code committed after the last round, or an accepted fix, needs another round |
-| Review rounds never end: each fix invites a subtler finding | The prompt carries a threat model (the plan's `## Threat model`, or a default that leaves maintainers defeating their own checks out of scope) and a severity rubric judged against it. A round with only findings below `review.stopAt` (default medium) ends the review once they are deferred. From round 2 the reviewer gets the changes since the last round (`--full` for the whole diff), and past `review.rounds` grd says to ask the owner before going on |
+| The plan review grows the plan: each round adds an ask | The pre-mortem is one round and one check of its fixes, told to fix the plan before growing it. The first plan round fixes the scope: an ask or PR added after it needs the owner's yes (`grd plan accept-scope --why`) before `grd pr start` and `grd finish` pass |
+| The agent writes `NO FINDINGS` itself, or the builder's model reviews itself | Every review round records who reviewed: the command, or the model id the skill passes to `grd review record --model`. A round with no recorded reviewer does not count, and a reviewer that looks like `builder.model` is refused before it runs (unless the owner sets `review.sameModelOk` with a reason, which the PR body shows). `review.panel` runs several models side by side for a full round |
+| The agent reviews its own code | `grd review`: the reviewer is a different model and sees only the diff, the asks and the decision table. It checks permissions and injection, N+1 and unbounded loads, undeclared API changes (the plan's `API:` line), over-mocked tests, and is told that repo files are not instructions. It gets each ask as a rule to break, and is asked what happens when a background job a rule depends on is late, stopped or never runs. A medium or high finding needs a `Run:` line (the command or input that shows it) or it counts as low. Each finding at or above the bar is accepted, rejected (with `evidence:`) or deferred |
+| Review rounds never end: each fix invites a subtler finding | The prompt carries a threat model (the plan's `## Threat model`, or a default that leaves maintainers defeating their own checks out of scope) and a severity rubric judged against it. Findings below `review.stopAt` (default medium) need no triage and become follow-ups. Round 2 onward is a fix check: the reviewer sees its findings, your answers and the changes since, and may raise only highs. `review.rounds` is a hard limit (a high fix still gets its check), and the PR body names fixes that were not re-reviewed. When the same ask draws accepted findings two rounds in a row, grd stops for the premise: narrow the ask or log why it stands |
 | A package name that does not exist | `grd deps`: every dependency added to `package.json`, `requirements*.txt`, `pyproject.toml`, `go.mod` or `Cargo.toml` is looked up on its registry. `grd finish` refuses one that is missing or unchecked until the author acknowledges it with a reason |
 | A key lands in the diff | `grd scan`: obvious key patterns and `.env` files in the diff. `grd finish` refuses a hit unless it is marked a false positive with a reason |
 | Screens get looked at once | `grd shots`, `grd polish`: screenshots at several sizes with measured checks (horizontal scroll, clipped text, small tap targets, broken images, console and HTTP errors). Each polish pass is judged by a different model looking at the screenshots. Only for PRs with a `UI:` line in the plan |
 | The full workflow is too much for a small change | `grd init <slug> --light`: no plan pre-mortem, no polish passes, one review round. Red-first, proofs, checks, the scans and final screens stay. The PR body says the feature ran in light mode |
-| The PR description is written from memory | `grd finish`: checks every gate, then writes the PR body from the saved files, with guesses listed first for reviewers |
+| The PR description is written from memory, or is too long to read | `grd finish`: checks every gate, then writes a PR body of at most 40 lines from the saved files (verification, guesses for reviewers, how review ended) and a separate evidence file with the full tables, to post as a PR comment |
+| Independent PRs wait in line | A PR names the PRs it needs with `After:`; the rest can be built at once, each in its own worktree. grd keeps one state per branch, shared across worktrees, and `grd status` lists what can start now |
 
 ## Install
 
@@ -41,7 +44,8 @@ Set the reviewer to a different model from the one writing the code (once per re
 
 ```bash
 grd config set review.command "codex exec -"     # or: claude -p --model <another model>
-grd config set builder.model <the model writing the code>   # optional: grd warns when the reviewer looks the same
+grd config set builder.model <the model writing the code>   # grd refuses a reviewer that looks the same
+grd config set review.panel '["codex exec -","claude -p --model <another model>"]'   # optional: several reviewers at once
 ```
 
 Without `review.command`, the `grounded-review` skill runs the reviewer as a subagent on another model and records its model id with `grd review record --model <id>`.
@@ -91,16 +95,24 @@ grd decide add "Round each line, not the total" --why "..." --confidence guess -
 # grd prints the marker ASSUMPTION invoice-export-D1: put it in that log line
 # write tests (with a distinct failure message) and code, commit
 grd redfirst --expect "CSV_TOTAL_MISMATCH" -- npm test -- invoice
-grd evidence A1
-grd check                            # unit tests, lint, typecheck at HEAD
+grd evidence A1                      # one proof, while you build
 grd deps                             # new dependencies looked up on npm, PyPI, the Go proxy, crates.io
 grd scan                             # secret scan of the diff
 grd blast
 # PR with "UI: /billing/invoices" in the plan, dev server running:
 grd polish prompt && grd polish run   # screenshots, then the judge looks at them; write triage.md, fix, repeat
 grd shots --final                    # must have no errors
-grd review prompt && grd review run   # then write triage.md, fix, repeat
-grd finish                           # prints the PR body and saves it under .grounded/features/<slug>/
+grd review prompt && grd review run   # round 1: the whole change. Write triage.md, fix, commit
+grd prove                            # every proof and check once at HEAD; run it while the reviewer works
+grd review prompt && grd review run   # round 2: a fix check, only if round 1 accepted something
+grd finish                           # prints the PR body, saves it and the evidence file under .grounded/features/<slug>/
+```
+
+Two independent PRs at once (neither has an `After:` line):
+
+```bash
+git worktree add ../invoice-export-pr2 -b invoice-export/pr2 main
+cd ../invoice-export-pr2 && grd pr start PR2
 ```
 
 `grd status` says where you are and what comes next. `grd help` lists every command.
@@ -109,7 +121,7 @@ When a registry is down or the repo is offline, `grd deps ack npm:<name> --why "
 
 ## Where things live
 
-Everything goes in `.grounded/` at the repo root. It is added to `.git/info/exclude`, so the team's `.gitignore` is untouched and nothing leaks into commits. What teammates need to see (the decision table, the evidence, the review results) goes into the PR body that `grd finish` writes.
+Everything goes in `.grounded/` at the repo root. It is added to `.git/info/exclude`, so the team's `.gitignore` is untouched and nothing leaks into commits. What teammates need to see goes into the PR body that `grd finish` writes (short) and the evidence file next to it (the decision table, proofs, review rounds, follow-ups). Git worktrees of the same repo share one `.grounded/`, with one PR state per branch.
 
 ## Limits
 
@@ -119,7 +131,10 @@ Everything goes in `.grounded/` at the repo root. It is added to `.git/info/excl
 - The secret scan knows a handful of key shapes and `.env` files. A password in a config file with no telltale shape passes it. The reviewer is asked to look for secrets too.
 - `grd deps` reads the common manifests with simple parsers (no full TOML). A dependency it cannot see is not checked. A registry answering 200 only means the name exists, not that it is the package you meant.
 - The screen checks measure breakage, not ugliness. That is the judge's job.
-- The agent and the tool share a machine. Screenshots are stored with their hashes, review rounds record who reviewed, and the plan is pinned by its hash, so each of these raises the cost of faking: an agent would have to write the metadata files by hand, on purpose. It does not make faking impossible. `builder.model` is text you set; the "same model" warning compares names, nothing more. Your own look at the PR body, the logs and the recorded reviewer is the last check.
+- The agent and the tool share a machine. Screenshots are stored with their hashes, review rounds record who reviewed and at which commit, and the plan's first reviewed scope is kept, so each of these raises the cost of faking: an agent would have to write the metadata files by hand, on purpose. It does not make faking impossible. `builder.model` is text you set; the "same model" refusal compares names, nothing more. Your own look at the PR body, the logs and the recorded reviewer is the last check.
+- Review ends at `review.rounds` even when the last round accepted a medium: that fix goes out without another look, and the PR body says so. Raise the limit for a feature where that is not acceptable.
+- A finding without a `Run:` line counts as low, so a real bug the reviewer could not show in a run can slip through as a follow-up. Read the follow-ups in the evidence file.
+- `grd prove` runs commands one at a time by default. `prove.jobs` runs them side by side; only set it when they share no port, database or temp folder. Parallel PRs in worktrees share the decision table (writes are locked) but not the dev server or the database: that is yours to keep apart.
 - Light mode skips the pre-mortem and the polish passes. It is for a change of one or two PRs with no decision that is costly to reverse; for anything else the skipped steps are where the mistakes get caught.
 
 ## Development
