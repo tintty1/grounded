@@ -1,5 +1,6 @@
 // Review rounds that end: the threat model and severity rubric in the prompt, lows that need no triage, round 2 on
-// checks the fixes, the whole decision table, and a round limit that is final except for a high.
+// checks the fixes, the whole decision table, a round limit that is final except for a high, and a plan review of two
+// rounds at most.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -202,4 +203,34 @@ test('--round backfills an earlier round that has findings but no recorded revie
   // Both rounds came from review.command, so round 1 is already recorded; a missing round is named.
   assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '9'], { ok: false }), /no round 9: rounds are 1, 2/);
   assert.match(grd(dir, ['review', 'record', '--model', 'm', '--round', '1'], { ok: false }), /round 1 already has a recorded reviewer/);
+});
+
+test('the plan review is the pre-mortem and one check of its fixes; later plan edits do not reopen it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grd-plan-'));
+  spawnSync('git init -q -b main && git config user.email t@example.com && git config user.name t && git config commit.gpgsign false && git commit -q --allow-empty -m base', { cwd: dir, shell: true });
+  grd(dir, ['init', 'split-bill']);
+  const planFile = grd(dir, ['plan', 'path']).trim();
+  fs.writeFileSync(planFile, PLAN());
+  const reply = path.join(os.tmpdir(), `grd-plan-reply-${path.basename(dir)}.txt`);
+  grd(dir, ['config', 'set', 'review.command', `cat > /dev/null; cat ${reply}`]);
+  const step = (text) => {
+    fs.writeFileSync(reply, text);
+    const ask = grd(dir, ['review', 'prompt', '--plan']).match(/round \d+: (\S+)/)[1];
+    grd(dir, ['review', 'run', '--plan']);
+    return { text: fs.readFileSync(ask, 'utf8'), triage: (t) => fs.writeFileSync(path.join(path.dirname(ask), 'triage.md'), t) };
+  };
+  const p1 = step('### F1 [medium] A1 names no outcome\nSay what must hold.\n');
+  assert.match(p1.text, /Fix the plan you have before growing it/);
+  p1.triage('F1 accept: A1 says the shares add up\n');
+  assert.match(grd(dir, ['review', 'status', '--plan']), /change the plan, then run a fix-check round/);
+  fs.writeFileSync(planFile, PLAN().replace('the file exists', 'the shares add up to the total'));
+  const p2 = step('### F1 [medium] the proof is still `true`\nUse a real test.\n');
+  assert.match(p2.text, /You are checking changes to a feature plan/);
+  assert.match(p2.text, /## The plan now[\s\S]*the shares add up to the total/);
+  p2.triage('F1 accept: use node --test\n');
+  // Two plan rounds is the limit: an accepted medium is noted, not reviewed again.
+  assert.match(grd(dir, ['review', 'status', '--plan']), /review done: round 2 accepted 1 finding/);
+  fs.writeFileSync(planFile, PLAN().replace('Currencies.', 'Currencies and tips.'));
+  assert.match(grd(dir, ['review', 'status', '--plan']), /review done/);
+  assert.match(grd(dir, ['status']), /plan review: 2 round\(s\), done/);
 });

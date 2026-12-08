@@ -11,7 +11,9 @@ import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
 import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
 import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, recordJudge, runPolishJudge } from '../lib/polish.mjs';
-import { buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewOptions, reviewState, runReviewer, sameModelWarning } from '../lib/review.mjs';
+import {
+  buildReviewPrompt, planReviewProblem, recordReviewer, reviewerLabel, reviewOptions, reviewState, runReviewer, sameModelWarning, scopeGrowth, scopeProblem,
+} from '../lib/review.mjs';
 import { allowSecret, describeHit, scanState } from '../lib/scan.mjs';
 import { installBrowsers, parseSizes, runShots, summarize } from '../lib/shots.mjs';
 import {
@@ -28,6 +30,7 @@ Feature
                                        no polish passes, one review round
   grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
   grd plan path                         print the plan file path
+  grd plan accept-scope --why "..."     the owner agreed to the asks and PRs added after the pre-mortem
   grd pr start <PRn> [--base <ref>]     work on one PR of the plan on this branch. Base: the branch of the PR its
                                        After: line names, else main/master. PRs with no After: line can be built
                                        at once, each in its own worktree. Refuses until the plan review is done, unless --light
@@ -87,6 +90,7 @@ Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
     review.rounds    default 3: rounds per PR, final except for a fix to a high finding
+    review.planRounds  default 2: the pre-mortem and one check of its fixes
     review.stopAt    high|medium|low, default medium: findings below it need no triage and become follow-ups
     builder.model    the model writing the code; grd warns when the reviewer looks the same
     prove.jobs       how many commands grd prove runs at once, default 1
@@ -195,6 +199,16 @@ const COMMANDS = {
     path(root) {
       print(planPath(currentFeature(root).dir));
     },
+    'accept-scope'(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      if (!a.flags.why || a.flags.why === true) fail('--why is required: what the owner said when they agreed');
+      const state = readState(dir);
+      const ids = scopeGrowth(dir, state);
+      if (!ids.length) return print('nothing to accept: every ask and PR in the plan was in the pre-mortem or is already accepted');
+      writeState(dir, { ...state, scopeAccepted: [...(state.scopeAccepted || []), { ids, why: a.flags.why, ts: nowIso() }] });
+      print(`accepted ${ids.join(', ')}; the PR bodies do not list this, so tell the owner what was added`);
+    },
   }),
 
   pr: sub('pr', {
@@ -209,6 +223,8 @@ const COMMANDS = {
       if (!state.light) {
         const p = planReviewProblem(dir, readConfig(root));
         if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
+        const grew = scopeProblem(dir, state);
+        if (grew) fail(grew);
       }
       const branch = currentBranch(root);
       if (branch === 'HEAD') fail('check out a branch for this PR first: its state is kept per branch');
@@ -243,8 +259,10 @@ const COMMANDS = {
     const cur = currentPr(root, state);
     const started = startedPrs(state);
     if (!state.light) {
-      const planReview = reviewState(null, dir, 'plan', reviewOptions(config));
+      const planReview = reviewState(null, dir, 'plan', reviewOptions(config, { plan: true }));
       print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
+      const grew = scopeProblem(dir, state);
+      if (grew) print(`scope: ${grew}`);
       if (!planReview.done && !started.length) return print('next: `grd review prompt --plan`, then the reviewer on another model (grounded-review skill)');
     }
     if (started.length) print(`PRs started: ${started.map((s) => `${s.pr}${s.branch ? ` on ${s.branch}` : ''}`).join(', ')}`);
@@ -445,8 +463,8 @@ const COMMANDS = {
       const stopAt = readConfig(root).review.stopAt;
       const kindNote = (r) => (r.kind === 'fix' ? '\nThis is a fix check: the reviewer gets the last findings, your answers and the changes since.' : '');
       if (a.flags.plan) {
-        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat, stopAt });
-        return print(`plan review round ${r.n}: ${r.ask}`);
+        const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat, full: !!a.flags.full, stopAt });
+        return print(`plan review round ${r.n}: ${r.ask}${kindNote(r)}`);
       }
       const { pr, asks, base } = prContext(root, dir);
       const r = buildReviewPrompt(root, dir, { scope: pr.id, pr: pr.id, base, asks, api: pr.api, threat, full: !!a.flags.full, stopAt });
@@ -474,7 +492,7 @@ const COMMANDS = {
       const state = readState(dir);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
       const config = readConfig(root);
-      const s = reviewState(a.flags.plan ? null : root, dir, scope, reviewOptions(config, { light: state.light && !a.flags.plan }));
+      const s = reviewState(a.flags.plan ? null : root, dir, scope, reviewOptions(config, { plan: !!a.flags.plan, light: state.light }));
       if (!s.rounds.length) return print('no rounds yet');
       for (const r of s.rounds) print(`round ${r.n} ${r.kind} (${reviewerLabel(r.reviewer)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       if (s.followups.length) print(`follow-ups (deferred or below the ${s.stopAt} bar): ${s.followups.length}`);

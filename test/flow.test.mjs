@@ -176,14 +176,19 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(done, /failed on the base .* with "LOST_CENTS"/);
   assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok[\s\S]*warning: plan review round 1: the reviewer \(model model-a\) looks like the builder model/);
 
-  // Editing the plan after the pre-mortem needs another plan round; a comment or blank line does not.
+  // Editing the plan after the pre-mortem does not reopen it. Growing it does: a new ask or PR needs the owner's yes.
   const planFile = grd(dir, ['plan', 'path']).trim();
-  fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8') + '\n<!-- a note -->\n\n');
-  grd(dir, ['finish']);
   fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('Currencies.', 'Currencies and tips.'));
-  assert.match(grd(dir, ['finish'], { ok: false }), /plan review \(pre-mortem\): round 1 reviewed an older plan \(plan\.md changed since that round\)/);
-  grd(dir, ['review', 'prompt', '--plan']);
-  grd(dir, ['review', 'run', '--plan']);
+  grd(dir, ['finish']);
+  fs.writeFileSync(
+    planFile,
+    fs.readFileSync(planFile, 'utf8').replace('## Riskiest unknown', '- A2: tips are split like the bill\n  Proof: `node --test`\n\n## Riskiest unknown').replace('## Out of scope', '- PR2: tips\n  Asks: A2\n  Files: src/tips.mjs\n  After: PR1\n\n## Out of scope'),
+  );
+  grd(dir, ['plan', 'check']);
+  assert.match(grd(dir, ['finish'], { ok: false }), /the plan grew after the pre-mortem: A2, PR2 are new\. Ask the owner; on a yes, `grd plan accept-scope --why/);
+  assert.match(grd(dir, ['status']), /scope: the plan grew[\s\S]*can start now: PR2 \(on PR1\)/);
+  grd(dir, ['plan', 'accept-scope'], { ok: false });
+  assert.match(grd(dir, ['plan', 'accept-scope', '--why', 'owner: yes, tips belong in this feature']), /accepted A2, PR2/);
   grd(dir, ['finish']);
 
   // A later code change makes the evidence stale.
