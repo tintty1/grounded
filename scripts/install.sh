@@ -71,6 +71,9 @@ hooks() {
     const q = (s) => (/^[\w@%+=:,.\/-]+$/.test(s) ? s : JSON.stringify(s));
     const want = { PreToolUse: { matcher: "AskUserQuestion", cmd: `${q(GRD)} hook pre-ask` }, Stop: { cmd: `${q(GRD)} hook stop` } };
     conf.hooks ??= {};
+    let before = {};
+    try { before = JSON.parse(fs.readFileSync(`${SETTINGS}.bak-grounded`, "utf8")).hooks || {}; } catch {}
+    const hadBefore = (event) => Array.isArray(before[event]);
     let changed = false;
     for (const [event, w] of Object.entries(want)) {
       const groups = conf.hooks[event] ?? [];
@@ -91,7 +94,8 @@ hooks() {
         console.log(`removed ${event} hook`);
       }
       const kept = groups.filter((g) => !emptied.has(g));
-      if (kept.length) conf.hooks[event] = kept;
+      // An event the user had before install (even as []) stays: the first backup says which ones they had.
+      if (kept.length || (!emptied.size && event in conf.hooks) || hadBefore(event)) conf.hooks[event] = kept;
       else delete conf.hooks[event];
     }
     if (!Object.keys(conf.hooks).length) delete conf.hooks;

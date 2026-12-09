@@ -11,6 +11,7 @@ import { parseTime } from '../lib/away.mjs';
 import { asksQuestion } from '../lib/hooks.mjs';
 import { lintProse } from '../lib/lint.mjs';
 import { checkPlan, parsePlan, RUNS_TWICE_FILE, TEST_RUNNER } from '../lib/plan.mjs';
+import { verifyState } from '../lib/verify.mjs';
 
 const GRD = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'grd.mjs');
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT'));
@@ -77,10 +78,10 @@ test('plan v2: In my words, run-twice lines for jobs, Verify lines that are not 
   assert.match(checkPlan(runner).join('\n'), /A1: Verify `uv run pytest tests\/e2e` is a test runner/);
   const bad = parsePlan(plan({ asks: '- A1: x\n  Proof: `true`\n  Verify: curl without backticks' }));
   assert.match(bad.problems.join('\n'), /the Verify line must be indented and hold one `command`/);
-  for (const r of ['npm test', 'cd backend && uv run pytest -q', 'go test ./...', 'npx vitest run', 'node --test']) assert.ok(TEST_RUNNER.test(r), r);
-  for (const r of ['curl -fs localhost:3000', 'grd shots --steps e2e/x.json', './bin/cli export --dry-run', 'npm run test:e2e -- export.spec.ts', 'pnpm test:e2e', 'yarn test:e2e']) assert.ok(!TEST_RUNNER.test(r), r);
-  for (const f of ['db/migrations/0001_init.py', 'src/jobs/expire.ts', 'app/workers/', 'schema.sql', 'src/expiry_sweep.py', 'alembic/0002_add_col_migration.py']) assert.ok(RUNS_TWICE_FILE.test(f), f);
-  for (const f of ['src/split.mjs', 'test/', 'src/jobsite.ts', 'docs/migration-guide.md', 'README-migration.md', 'src/pages/tasks/']) assert.ok(!RUNS_TWICE_FILE.test(f), f);
+  for (const r of ['npm test', 'cd backend && uv run pytest -q', 'go test ./...', 'npx vitest run', 'node --test', 'yarn test:unit', 'npm run test-unit', 'bun test']) assert.ok(TEST_RUNNER.test(r), r);
+  for (const r of ['curl -fs localhost:3000', 'grd shots --steps e2e/x.json', './bin/cli export --dry-run', 'npm run test:e2e -- export.spec.ts', 'pnpm test:e2e', 'yarn test:e2e', 'make test-e2e']) assert.ok(!TEST_RUNNER.test(r), r);
+  for (const f of ['db/migrations/0001_init.py', 'src/jobs/expire.ts', 'app/workers/', 'schema.sql', 'src/expiry_sweep.py', 'alembic/0002_add_col_migration.py', 'app/tasks/send_invoice.py', 'migrate.py', 'scripts/nightly_job.sh']) assert.ok(RUNS_TWICE_FILE.test(f), f);
+  for (const f of ['src/split.mjs', 'test/', 'src/jobsite.ts', 'docs/migration-guide.md', 'README-migration.md', 'src/pages/tasks/', 'src/components/tasks/List.tsx']) assert.ok(!RUNS_TWICE_FILE.test(f), f);
 });
 
 test('grd fix: a one-PR plan whose proof is the repro, no pre-mortem, and the PR body says it is a fix', () => {
@@ -145,6 +146,17 @@ test('blockers, away mode and the hooks: a question waits only when it is writte
   assert.match(grd(['here']), /away mode off[\s\S]*B1 BLOCKING/);
   assert.match(grd(['block', 'resolve', 'B1', 'next release']), /B1 resolved: next release/);
   assert.match(grd(['open']), /Open for you: nothing/);
+
+  // Hooks in the project's own .claude settings count too, also from a subfolder.
+  const hooksConf = JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'grd hook stop' }] }], PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ command: 'grd hook pre-ask' }] }] } });
+  write('.claude/settings.local.json', hooksConf);
+  assert.doesNotMatch(grd(['away']), /warning/);
+  fs.rmSync(path.join(dir, '.claude'), { recursive: true });
+
+  // grd here still turns away mode off when the current feature's folder is gone.
+  grd(['init', 'split-bill', '--light']);
+  fs.rmSync(path.join(dir, '.grounded', 'features', 'split-bill'), { recursive: true });
+  assert.match(grd(['here']), /away mode off[\s\S]*could not list what is open for you/);
 
   // With the hooks in settings, the warning goes away.
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'grd hook stop' }] }], PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ command: 'grd hook pre-ask' }] }] } }));
@@ -369,4 +381,44 @@ test('small pieces: the question detector, the time parser and the prose lint', 
   assert.deepEqual(lintProse('Uses `leverage()` from https://x.io/crucial'), []);
   assert.deepEqual(lintProse('- Red first: `node --test` failed on the base with `shares must simply add up`'), []);
   assert.deepEqual(lintProse('Simply split — then round.').map((h) => h.term), ['a dash used as punctuation (— or –): use a period or a comma', '"simply"']);
+});
+
+test('a red Verify run recorded without the doctor passing does not count as seen failing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grd-red-'));
+  const red = path.join(dir, 'verify', 'PR1', 'A1.red.json');
+  fs.mkdirSync(path.dirname(red), { recursive: true });
+  const pr = { id: 'PR1', ui: [], api: '' };
+  const asks = [{ id: 'A1', verify: { cmd: 'curl -fs localhost:3000/export' } }];
+  fs.writeFileSync(red, JSON.stringify({ ask: 'A1', cmd: asks[0].verify.cmd, exit: 7 }));
+  assert.deepEqual(verifyState(dir, dir, pr, asks).notRed, ['A1']);
+  fs.writeFileSync(red, JSON.stringify({ ask: 'A1', cmd: asks[0].verify.cmd, exit: 7, doctor: true }));
+  assert.deepEqual(verifyState(dir, dir, pr, asks).notRed, []);
+});
+
+test('install.sh --hooks then --uninstall gives back the user\'s settings, empty groups and events included', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grd install home-'));
+  const conf = path.join(home, '.claude');
+  fs.mkdirSync(conf);
+  const original = {
+    permissions: { allow: ['Bash(ls:*)'] },
+    hooks: {
+      Stop: [],
+      PreToolUse: [{ matcher: 'Edit', hooks: [] }, { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: 'my-own-hook' }] }],
+      Notification: [],
+    },
+  };
+  const settings = path.join(conf, 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify(original, null, 2));
+  const script = path.join(path.dirname(GRD), '..', 'scripts', 'install.sh');
+  const install = (...args) => {
+    const r = spawnSync('bash', [script, ...args, '--skills-dir', path.join(home, 'skills'), '--bin-dir', path.join(home, 'bin')], { encoding: 'utf8', env: { ...BASE_ENV, HOME: home, CLAUDE_CONFIG_DIR: conf } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(fs.readFileSync(settings, 'utf8'));
+  };
+  const added = install('--hooks');
+  assert.match(JSON.stringify(added.hooks.Stop), /hook stop/);
+  assert.match(JSON.stringify(added.hooks.PreToolUse), /my-own-hook.*hook pre-ask/);
+  install('--hooks');
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${settings}.bak-grounded`, 'utf8')), original, 'the backup is the first original');
+  assert.deepEqual(install('--uninstall'), original);
 });
