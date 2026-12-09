@@ -241,8 +241,12 @@ const ANYWHERE = {
     } catch {
       return;
     }
-    const cur = fs.existsSync(path.join(gdDir(root), 'current')) ? currentFeature(root).dir : null;
-    print(formatOpen(openForYou(root, cur)));
+    try {
+      const cur = fs.existsSync(path.join(gdDir(root), 'current')) ? currentFeature(root).dir : null;
+      print(formatOpen(openForYou(root, cur)));
+    } catch (e) {
+      print(`note: could not list what is open for you (${e.message})`);
+    }
   },
   hook(argv) {
     // A hook must never break the session: any error lets the action through.

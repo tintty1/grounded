@@ -179,7 +179,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 changed the plan \(model model-b\)\./);
   assert.match(done, /- Checks: unit pass at [0-9a-f]{8}/);
   assert.match(done, /- Secret scan: no hits/);
-  assert.match(done, /- Red first: `node --test` failed on the base with "LOST_CENTS" and passes at [0-9a-f]{8}/);
+  assert.match(done, /- Red first: `node --test` failed on the base with `LOST_CENTS` and passes at [0-9a-f]{8}/);
   assert.match(done, /Evidence, decisions, deferred findings and logs: `pr-evidence-PR1\.md` \(posted as a PR comment\)\./);
   assert.doesNotMatch(done, /Light mode/);
   assert.match(evidence, /### Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);

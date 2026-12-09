@@ -78,9 +78,9 @@ test('plan v2: In my words, run-twice lines for jobs, Verify lines that are not 
   const bad = parsePlan(plan({ asks: '- A1: x\n  Proof: `true`\n  Verify: curl without backticks' }));
   assert.match(bad.problems.join('\n'), /the Verify line must be indented and hold one `command`/);
   for (const r of ['npm test', 'cd backend && uv run pytest -q', 'go test ./...', 'npx vitest run', 'node --test']) assert.ok(TEST_RUNNER.test(r), r);
-  for (const r of ['curl -fs localhost:3000', 'grd shots --steps e2e/x.json', './bin/cli export --dry-run']) assert.ok(!TEST_RUNNER.test(r), r);
-  for (const f of ['db/migrations/0001_init.py', 'src/jobs/expire.ts', 'app/workers/', 'schema.sql', 'src/expiry_sweep.py']) assert.ok(RUNS_TWICE_FILE.test(f), f);
-  for (const f of ['src/split.mjs', 'test/', 'src/jobsite.ts']) assert.ok(!RUNS_TWICE_FILE.test(f), f);
+  for (const r of ['curl -fs localhost:3000', 'grd shots --steps e2e/x.json', './bin/cli export --dry-run', 'npm run test:e2e -- export.spec.ts', 'pnpm test:e2e', 'yarn test:e2e']) assert.ok(!TEST_RUNNER.test(r), r);
+  for (const f of ['db/migrations/0001_init.py', 'src/jobs/expire.ts', 'app/workers/', 'schema.sql', 'src/expiry_sweep.py', 'alembic/0002_add_col_migration.py']) assert.ok(RUNS_TWICE_FILE.test(f), f);
+  for (const f of ['src/split.mjs', 'test/', 'src/jobsite.ts', 'docs/migration-guide.md', 'README-migration.md', 'src/pages/tasks/']) assert.ok(!RUNS_TWICE_FILE.test(f), f);
 });
 
 test('grd fix: a one-PR plan whose proof is the repro, no pre-mortem, and the PR body says it is a fix', () => {
@@ -131,6 +131,7 @@ test('blockers, away mode and the hooks: a question waits only when it is writte
   assert.match(grd(['away', '--until', '+2h']), /away mode on until .*warning: the away hooks are not installed/s);
   assert.match(grd(['hook', 'pre-ask'], { input: '{}' }), /"permissionDecision":"deny".*ask test/);
   assert.match(stop(), /"decision":"block".*owner is away/);
+  assert.equal(stop({ cwd: os.tmpdir() }), '', 'outside a repository there is nowhere to record a blocker');
   assert.equal(stop({ stop_hook_active: true }), '', 'one retry, never a loop');
   turn('Done: the export works, and the guess about column order is in Open for you.');
   assert.equal(stop(), '', 'a message that asks nothing may end the turn');
@@ -179,6 +180,8 @@ test('Verify: the doctor first, a test runner is refused, seen failing once, man
   fs.rmSync(path.join(dir, 'app/up'));
   run('git commit -qam down');
   assert.match(grd(['verify'], { ok: false }), /the surface is not up \(the doctor failed\)\. Start it as a background job: `touch app\/up`/);
+  // A Verify that fails because the app is down is not a red run of the feature.
+  assert.match(grd(['verify', 'red', 'A1', '--why', 'base branch running'], { ok: false }), /the surface is not up/);
   fs.writeFileSync(path.join(dir, 'app/up'), '');
   // The feature is off: the Verify must fail now, and a Verify that passes with the feature off is refused.
   assert.match(grd(['verify', 'red', 'A1', '--why', 'the feature flag file is missing']), /A1: seen failing with the feature off/);
@@ -190,10 +193,13 @@ test('Verify: the doctor first, a test runner is refused, seen failing once, man
   assert.match(out, /waiting on the owner: A2 \(pay with a real card on \/billing\)/);
   grd(['evidence', 'A1']);
   grd(['evidence', 'A2']);
+  grd(['config', 'set', 'redfirst.required', 'true']);
+  grd(['redfirst', 'skip', '--why', 'a page and a route, no new behavior to pin']);
   grd(['config', 'set', 'review.command', 'cat > /dev/null; echo NO FINDINGS']);
   grd(['review', 'prompt']);
   grd(['review', 'run']);
   const done = grd(['finish']);
+  assert.match(done, /- Red first: skipped, no new test \(a page and a route/, 'the skip line stays when a manual check is pending');
   assert.match(done, /- Verified on the real surface: A1 on the running app at [0-9a-f]{8}/);
   assert.match(done, /NOT VERIFIED YET, waiting on the owner's check: A2 \(pay with a real card on \/billing\)/);
   assert.match(done, /Open for you \(1\):\n {2}- PR1 A2 needs your check: pay with a real card/);
@@ -361,5 +367,6 @@ test('small pieces: the question detector, the time parser and the prose lint', 
   assert.equal(parseTime('08:00', now).getDate(), 10, 'a time that has passed today means tomorrow');
   assert.throws(() => parseTime('later', now), /cannot read the time/);
   assert.deepEqual(lintProse('Uses `leverage()` from https://x.io/crucial'), []);
+  assert.deepEqual(lintProse('- Red first: `node --test` failed on the base with `shares must simply add up`'), []);
   assert.deepEqual(lintProse('Simply split — then round.').map((h) => h.term), ['a dash used as punctuation (— or –): use a period or a comma', '"simply"']);
 });

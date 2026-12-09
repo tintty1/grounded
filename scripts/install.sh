@@ -68,7 +68,8 @@ hooks() {
     const { GRD, SETTINGS, MODE, DRY } = process.env;
     const conf = JSON.parse(fs.readFileSync(SETTINGS, "utf8") || "{}");
     const ours = (h) => typeof h?.command === "string" && h.command.includes("grd") && /hook (stop|pre-ask)$/.test(h.command);
-    const want = { PreToolUse: { matcher: "AskUserQuestion", cmd: `${GRD} hook pre-ask` }, Stop: { cmd: `${GRD} hook stop` } };
+    const q = (s) => (/^[\w@%+=:,.\/-]+$/.test(s) ? s : JSON.stringify(s));
+    const want = { PreToolUse: { matcher: "AskUserQuestion", cmd: `${q(GRD)} hook pre-ask` }, Stop: { cmd: `${q(GRD)} hook stop` } };
     conf.hooks ??= {};
     let changed = false;
     for (const [event, w] of Object.entries(want)) {
@@ -79,18 +80,23 @@ hooks() {
         changed = true;
         console.log(`hook    ${event}: ${w.cmd}`);
       } else if (MODE === "add") console.log(`ok      ${event} hook`);
+      const emptied = new Set();
       if (MODE === "remove" && has) {
-        for (const g of groups) g.hooks = (g.hooks || []).filter((h) => !ours(h));
+        for (const g of groups) {
+          const before = (g.hooks || []).length;
+          g.hooks = (g.hooks || []).filter((h) => !ours(h));
+          if (before && !g.hooks.length) emptied.add(g);
+        }
         changed = true;
         console.log(`removed ${event} hook`);
       }
-      const kept = groups.filter((g) => (g.hooks || []).length);
+      const kept = groups.filter((g) => !emptied.has(g));
       if (kept.length) conf.hooks[event] = kept;
       else delete conf.hooks[event];
     }
     if (!Object.keys(conf.hooks).length) delete conf.hooks;
     if (changed && DRY !== "1") {
-      fs.copyFileSync(SETTINGS, `${SETTINGS}.bak-grounded`);
+      if (!fs.existsSync(`${SETTINGS}.bak-grounded`)) fs.copyFileSync(SETTINGS, `${SETTINGS}.bak-grounded`);
       fs.writeFileSync(SETTINGS, JSON.stringify(conf, null, 2) + "\n");
       console.log(`settings ${SETTINGS} (backup: ${SETTINGS}.bak-grounded)`);
     } else if (changed) console.log("would write", SETTINGS);
