@@ -1,7 +1,7 @@
 {
   "name": "grounded",
-  "version": "0.1.0",
-  "description": "Plan, investigate, prove and independently review a feature in small PRs. Skills for coding agents plus the grd CLI.",
+  "version": "0.2.0",
+  "description": "Daily engineering with a coding agent: features, fixes, reviews, refactors, explanations, brainstorms and hands-off builds, each proven, verified on the real surface and reviewed by another model. Skills plus the grd CLI.",
   "type": "module",
   "bin": {
     "grd": "bin/grd.mjs"

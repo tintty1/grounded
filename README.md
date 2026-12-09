@@ -1,8 +1,25 @@
 # grounded
 
-A workflow for building any feature in any repo, new or old, small or large: **plan → investigate with a stop rule → several small PRs → each PR carries evidence and is reviewed by a different model → `grd finish` refuses when evidence is missing.**
+A workflow for the daily work of an engineer with a coding agent, in any repo: **size the work by how hard it is to undo → plan → investigate with a stop rule → small PRs → each PR is verified on the real surface, carries evidence and is reviewed by a different model → `grd finish` refuses when evidence is missing.** The agent never stalls on a question it can decide: it decides, logs it, and lists it under "Open for you".
 
-The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill), adapted to a PR workflow: small reviewable PRs instead of one long prototype run. See `NOTICE.md`.
+The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill) and [pstack](https://github.com/cursor/plugins/tree/main/pstack), adapted to a PR workflow. See `NOTICE.md`.
+
+## The skills
+
+| Skill | For |
+|---|---|
+| `/grounded` | A feature, sized S, M or L by undo cost: S needs no grd, M is light mode, L gets the investigation and the pre-mortem |
+| `/grounded-fix` | A bug, a slow path or a security hole: one loop with three kinds of proof (a failing test, a baseline number, a PoC). "Diagnose only" stops before the fix |
+| `/grounded-review` | Your own PR (rounds by another model that end on their own), or `/grounded-review <PR#>` for a teammate's PR: read-only, a verdict, must-fix items proven by a run, comments drafted, nothing posted until you say so |
+| `/grounded-refactor` | Change the shape, keep the behavior: one fixed ask, a differential check, revert when it is not simpler |
+| `/grounded-explain` | How does X work, or why is it like this: a 3-line answer first, code walk, diagrams that build up, history only for a why |
+| `/grounded-think` | Brainstorm an idea, feature, architecture or refactor: framing with guesses filled in, real options, a pick, then it waits for your go |
+| `/grounded-yolo` | A feature or a whole app built hands-off after one go on the plan: a written decision policy, hard stops that park work, a budget, drift audits, a final report |
+| `/grounded-investigate` | A decision that depends on something you are not sure of: a card with a stop rule and a timebox |
+| `/grounded-polish` | Screens of a PR with a `UI:` line, as part of Verify: at most 2 passes judged by another model |
+| `/away`, `/here` | Tell the agent you left (it decides instead of asking) or came back (it catches you up) |
+
+Every skill reads `skills/grounded/shared/rules.md` (claim labels, the ask test, sizes, Open for you, writing rules) and loads short principles from `skills/grounded/principles/` at the step that needs them.
 
 ## What it fixes
 
@@ -27,6 +44,14 @@ The ideas come from [100x-engineer-skill](https://github.com/DeadInternetStudios
 | The full workflow is too much for a small change | `grd init <slug> --light`: no plan pre-mortem, no polish passes, one review round. Red-first, proofs, checks, the scans and final screens stay. The PR body says the feature ran in light mode |
 | The PR description is written from memory, or is too long to read | `grd finish`: checks every gate, then writes a PR body of at most 40 lines from the saved files (verification, guesses for reviewers, how review ended) and a separate evidence file with the full tables, to post as a PR comment |
 | Independent PRs wait in line | A PR names the PRs it needs with `After:`; the rest can be built at once, each in its own worktree. grd keeps one state per branch, shared across worktrees, and `grd status` lists what can start now |
+| The flow stops on a question whose answer was obvious, until you come back | The ask test: what a senior engineer would pick 9 times in 10 is decided, logged with `grd decide`, and listed under Open for you (`grd open`). Only an irreversible or outward action, product direction with no default, or a real contradiction may wait, and only as a `grd block` row. In away mode (`grd away`) two hooks enforce it: the question popup is refused, and a turn may not end on a question unless a blocker was recorded |
+| Tests pass, the feature is broken | Verify on the real surface: an ask a user reaches gets a `Verify:` line (a request to the running app, the CLI on a real input, a Playwright flow, one e2e spec, or a manual step for you). `grd verify` runs the recipe's doctor first, refuses a plain test runner as a Verify, and a PR with a `UI:` line or an HTTP or CLI `API:` line needs one. The recipe (`grounded-verify.json`) is committed, so every worktree starts the app the same way |
+| A check that would pass anyway | Seen failing once: `grd evidence <An> --red` runs the proof on the base with the PR's tests, `grd verify red <An>` runs the Verify with the feature off. A hands-off run refuses a check nobody saw fail; with the owner it is a warning |
+| A plan you did not quite mean | `## In my words` is required: the agent restates the goal, and you strike what is wrong at the checkpoint. A plan that touches a migration, job, worker or queue needs a `Runs twice:` answer |
+| Bug fixes get the full feature ceremony | `grd fix <slug> --repro "<cmd>"`: one PR whose proof is the reproduction, no pre-mortem |
+| Unattended runs drift, fake progress or run forever | `grd init --yolo` adds a Decision policy, Hard stops and Grants to the plan. `grd go` freezes the plan as it is at the owner's go; `grd audit` and `grd report` list every ask cut or weakened since. `grd budget` is a clock the agent can read: at 80% `grd pr start` refuses new PRs. `grd park` parks a PR that needs a hard stop, capped, and parking the main path ends the run |
+| Review of a teammate's PR has no shape | `grd review pr <n>` gathers the PR through gh (body, CI, threads, diff, a size gate) and writes a read-only prompt; a second run checks only what changed |
+| A PR body that reads as generated | `grd finish` lints the body for dashes and words unslop cuts, and sends you back to the plan line they came from |
 
 ## Install
 
@@ -39,6 +64,13 @@ scripts/install.sh --uninstall
 ```
 
 The script only creates symlinks and never overwrites a real file. For Codex or another agent: `--skills-dir ~/.agents/skills`.
+
+Away mode is enforced by two Claude Code hooks. They do nothing while you are here:
+
+```bash
+scripts/install.sh --hooks      # adds them to ~/.claude/settings.json (a backup is kept next to it)
+scripts/install.sh --uninstall  # removes the links and the hooks
+```
 
 Set the reviewer to a different model from the one writing the code (once per repo):
 
@@ -73,9 +105,13 @@ In Claude Code:
 
 ```text
 /grounded Add CSV export of invoices to the billing page
-/grounded-investigate Does anything depend on the retry in PaymentClient?
-/grounded-review
-/grounded-polish
+/grounded-fix Refunds are counted twice when the webhook retries
+/grounded-review 1234
+/grounded-explain How does the credit expiry work?
+/grounded-think Should exports run in a queue?
+/grounded-yolo Build the visitor-pays flow from the spec in docs/visitor-pays.md
+/away 18:30
+/here
 ```
 
 A full loop by hand, to see what the skills do:
@@ -135,6 +171,9 @@ Everything goes in `.grounded/` at the repo root. It is added to `.git/info/excl
 - Review ends at `review.rounds` even when the last round accepted a medium: that fix goes out without another look, and the PR body says so. Raise the limit for a feature where that is not acceptable.
 - A finding without a `Run:` line counts as low, so a real bug the reviewer could not show in a run can slip through as a follow-up. Read the follow-ups in the evidence file.
 - `grd prove` runs commands one at a time by default. `prove.jobs` runs them side by side; only set it when they share no port, database or temp folder. Parallel PRs in worktrees share the decision table (writes are locked) but not the dev server or the database: that is yours to keep apart.
+- Away mode is a flag the hooks read. The question detector reads the last paragraph of the agent's message; a question phrased as a statement passes it. `grd block` is cheap to write: what keeps it honest is that every blocker is listed first in Open for you and in the report.
+- `grd verify red` and `grd evidence --red` record that a check failed once; they cannot tell how the feature was switched off. The reason is recorded with the run for you to read.
+- `grd audit` and `grd report` diff the plan against the copy taken at `grd go`. Work done outside the plan does not show there: `grd blast` lists it per PR.
 - Light mode skips the pre-mortem and the polish passes. It is for a change of one or two PRs with no decision that is costly to reverse; for anything else the skipped steps are where the mistakes get caught.
 
 ## Development

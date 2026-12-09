@@ -1,13 +1,13 @@
 ---
 name: grounded-polish
-description: "Use when a PR of the grounded workflow changes screens (its plan entry has a UI: line), or when the owner types /grounded-polish or asks to screenshot, check or polish a page. Takes screenshots at several sizes with measured checks (horizontal scroll, clipped text, small tap targets, broken images, console and HTTP errors), then runs polish passes judged by a different model looking at the screenshots, then final screens. Only runs when needed: backend-only PRs skip it."
+description: "Use when a PR of the grounded workflow changes screens (its plan entry has a UI: line), or when the owner types /grounded-polish or asks to screenshot, check or polish a page. Part of the Verify step for a PR with screens. Takes screenshots at several sizes with measured checks (horizontal scroll, clipped text, small tap targets, broken images, console and HTTP errors), then at most two polish passes judged by a different model looking at the screenshots, then final screens. Only runs when needed: backend-only PRs skip it."
 license: MIT
 compatibility: "Needs the grd CLI (Node 22+, git) and Playwright, which `grd browsers` installs once. Needs the app's dev server running."
 ---
 
 # grounded-polish
 
-A screen is checked twice: by the tool for what can be measured, and by a judge on a different model for what has to be seen. The builder never judges its own screens.
+A screen is checked twice: by the tool for what can be measured, and by a judge on a different model for what has to be seen. The builder never judges its own screens. For a PR with a `UI:` line this is part of Verify (`../grounded/shared/verify.md`).
 
 ## When it runs
 
@@ -47,13 +47,15 @@ Shoot empty, loading and error states too when the feature has them: seed or moc
    - With `polish.command` set: `grd polish run`. The command must run a different model that can open image files. It saves `findings.md` and records the command.
    - Without it: start a subagent on a **different model** from yours that can read images (in Claude Code, the Agent tool with another `model`). Its prompt is the full text of `ask.md`. Save its reply verbatim as `pass-<n>/findings.md`, then `grd polish record --model <the model id you gave the subagent>`. A pass with no recorded judge does not count.
 5. Triage every finding in `pass-<n>/triage.md`: `F1 accept: ...`, `F2 reject: ... evidence: ...`, `F3 defer: ...`.
-6. Fix the accepted ones and measured errors. Then the next pass, until `polish.passes` are done. If the last pass accepted a finding, run one more pass so the judge sees the fix; finish refuses otherwise.
+6. Fix the accepted ones and measured errors. Then the next pass, until `polish.passes` are done (default 2). grd refuses a pass beyond that. The fixes accepted in the last pass go out without another look from the judge. The final screens still measure them.
+
+Measure, do not nudge. When a finding is about one value (an offset, a gap, a width), measure what it must clear (the height of the bar it overlaps, the space on the smallest size) and set it once. A real run moved one offset across three passes (28, 36, 44, 48) by nudging.
 
 ## Final screens
 
 After the last pass, commit, then `grd shots --final`. It always shoots every entry of the PR's `UI:` line at `ui.sizes` (it refuses paths, `--sizes` or `--steps`), and must have zero errors and at least one screenshot. Any later commit, or a change to the `UI:` line or `ui.sizes`, means running it again. `grd polish status` shows the counts per pass. Then continue with review and `grd finish`.
 
-If the owner wants the screenshots in the PR, upload the contact sheet with their image upload tool when they ask; grd only links the local file.
+If the owner wants the screenshots in the PR, upload the contact sheet with their image upload tool when they ask. grd only links the local file.
 
 ## What the checks mean
 
