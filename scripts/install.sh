@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Link the skills into Claude Code and the grd CLI onto PATH. Only symlinks; never overwrites a real file.
-#   scripts/install.sh [--dry-run] [--uninstall] [--skills-dir DIR] [--bin-dir DIR]
+# --hooks also adds the two away-mode hooks to Claude Code's settings.json (a backup is kept next to it);
+# they act only while `grd away` is on. --uninstall removes what this script added, hooks included.
+#   scripts/install.sh [--dry-run] [--uninstall] [--hooks] [--skills-dir DIR] [--bin-dir DIR]
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,11 +10,14 @@ SKILLS_DIR="${HOME}/.claude/skills"
 BIN_DIR="${HOME}/.local/bin"
 DRY=0
 UNINSTALL=0
+HOOKS=0
+SETTINGS="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --hooks) HOOKS=1 ;;
     --skills-dir) SKILLS_DIR="$2"; shift ;;
     --bin-dir) BIN_DIR="$2"; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
@@ -52,3 +57,44 @@ if [[ $UNINSTALL -eq 1 ]]; then unlink_ours "$REPO/bin/grd.mjs" "$BIN_DIR/grd"; 
 if [[ $UNINSTALL -eq 0 && ":$PATH:" != *":$BIN_DIR:"* ]]; then
   echo "note: $BIN_DIR is not on PATH; add it to use grd"
 fi
+
+# The hooks: PreToolUse on AskUserQuestion and Stop, both calling grd. Merged into settings.json, never replacing it.
+hooks() {
+  local mode="$1"
+  if [[ "$mode" == add && ! -f "$SETTINGS" ]]; then run mkdir -p "$(dirname "$SETTINGS")"; [[ $DRY -eq 1 ]] || echo '{}' > "$SETTINGS"; fi
+  [[ -f "$SETTINGS" ]] || return 0
+  GRD="$REPO/bin/grd.mjs" SETTINGS="$SETTINGS" MODE="$mode" DRY="$DRY" node --input-type=module -e '
+    import fs from "node:fs";
+    const { GRD, SETTINGS, MODE, DRY } = process.env;
+    const conf = JSON.parse(fs.readFileSync(SETTINGS, "utf8") || "{}");
+    const ours = (h) => typeof h?.command === "string" && h.command.includes("grd") && /hook (stop|pre-ask)$/.test(h.command);
+    const want = { PreToolUse: { matcher: "AskUserQuestion", cmd: `${GRD} hook pre-ask` }, Stop: { cmd: `${GRD} hook stop` } };
+    conf.hooks ??= {};
+    let changed = false;
+    for (const [event, w] of Object.entries(want)) {
+      const groups = conf.hooks[event] ?? [];
+      const has = groups.some((g) => (g.hooks || []).some(ours));
+      if (MODE === "add" && !has) {
+        groups.push({ ...(w.matcher ? { matcher: w.matcher } : {}), hooks: [{ type: "command", command: w.cmd, timeout: 10 }] });
+        changed = true;
+        console.log(`hook    ${event}: ${w.cmd}`);
+      } else if (MODE === "add") console.log(`ok      ${event} hook`);
+      if (MODE === "remove" && has) {
+        for (const g of groups) g.hooks = (g.hooks || []).filter((h) => !ours(h));
+        changed = true;
+        console.log(`removed ${event} hook`);
+      }
+      const kept = groups.filter((g) => (g.hooks || []).length);
+      if (kept.length) conf.hooks[event] = kept;
+      else delete conf.hooks[event];
+    }
+    if (!Object.keys(conf.hooks).length) delete conf.hooks;
+    if (changed && DRY !== "1") {
+      fs.copyFileSync(SETTINGS, `${SETTINGS}.bak-grounded`);
+      fs.writeFileSync(SETTINGS, JSON.stringify(conf, null, 2) + "\n");
+      console.log(`settings ${SETTINGS} (backup: ${SETTINGS}.bak-grounded)`);
+    } else if (changed) console.log("would write", SETTINGS);
+  '
+}
+
+if [[ $UNINSTALL -eq 1 ]]; then hooks remove; elif [[ $HOOKS -eq 1 ]]; then hooks add; fi
