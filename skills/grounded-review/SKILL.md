@@ -13,7 +13,7 @@ Two modes: your own PR (or plan) in the grounded workflow, and a teammate's PR (
 
 ## Own PR: one round
 
-Add `--plan` to every command to review the plan (the pre-mortem, L only). The plan review is one round and one check of its fixes, then frozen: once a PR has started, grd refuses more plan rounds. An ask or PR added after the first plan round needs the owner's yes (`grd plan accept-scope --why`).
+Add `--plan` to every command to review the plan (the pre-mortem, L only). Round 1 of the plan review sweeps the cost of each new entry point once: every factor of its per-call cost (input size, counts, fan-out from one input to many outputs, nested list lengths, work done before a limit is checked, output size, memory kept), each bounded by the plan or reported with a measurement. Finding one factor per round is how a plan review runs to 6 rounds. The plan review is one round and one check of its fixes, then frozen: once a PR has started, grd refuses more plan rounds. An ask or PR added after the first plan round needs the owner's yes (`grd plan accept-scope --why`).
 
 1. Commit everything. `grd review prompt` writes `round-<n>/ask.md`. Round 1 is a full review: role, threat model, severity rubric, the asks with proofs, declared contract changes, your guesses, and the diff. Later rounds are fix checks: the last findings, your answers and the changes since. A new finding there must be high. `--full` asks for a fresh full read after broad fixes.
 2. Run the reviewer on that file and nothing else, and record who it was:

@@ -27,7 +27,7 @@ Sizes only move up. Meeting a migration or a contract halfway moves an M to L: l
 
 - `grd config set check.unit "<unit test command>"`, plus `check.lint` and `check.typecheck` when the repo has them. Only the fast ones. A repo with none: `grd config set check.none "<why>"`.
 - `grd config set review.command "<cmd>"` for a reviewer on another model (or `review.panel`, only for money and auth), or leave it unset and use a subagent (see `grounded-review`). `grd config set builder.model <your model id>`. `review.rounds` defaults to 2.
-- `grd verify init` writes `grounded-verify.json` (how to launch, check and drive the app). Fill it and commit it (`shared/verify.md`).
+- `grd verify init` writes `grounded-verify.json` (how to launch, check and drive the app). Fill it and commit it (`shared/verify.md`). A library or engine with no server: `grd verify init --kind library` (launch builds the artifact, doctor checks it exists).
 - `grd config set prove.jobs 2` when proofs and checks can run side by side without sharing a port or a database.
 
 ## Stage 0. Plan
@@ -41,7 +41,7 @@ Sizes only move up. Meeting a migration or a contract halfway moves an M to L: l
    - **Two designs** (M and L): name two, and pick the one where each piece of state has one owner (`principles/model-the-domain.md`). One line in the Goal or a decision row is enough.
    - **Riskiest unknown**: one sentence, the 2-3 questions that decide the approach, and what changes when an answer is no.
    - **Must not break**: the one behavior that ruins the feature, and the ask whose proof guards it ("guarded by A2"). For every background job a correctness or money rule depends on: what if it runs late, is stopped, crashes before its step, or is starved? Enforce the rule on the write path too, or log the dependency with `grd decide`. For every job, migration and script: a `Runs twice:` line saying what happens when it runs twice or crashed halfway (`principles/make-operations-idempotent.md`). grd refuses a plan with such files and no answer.
-   - **PRs**: small, each with its asks and expected files. `After: PR1` for one that needs another PR's code. PR1 is a thin end-to-end slice through the least understood area. `UI:` for a PR with screens, `API:` for one that changes a contract.
+   - **PRs**: small, each with its asks and expected files. `After: PR1` for one that needs another PR's code. PR1 is a thin end-to-end slice through the least understood area. `UI:` for a PR with screens, `API:` for one that changes a contract. `Proof A3: <command>` when an ask's proof cannot run on this PR's branch (a script only the stack has): it replaces that ask's proof for this PR only. `Note: <text>` for the PR body. Never add text to the `- PR<n>: title` line: it becomes the PR title.
    - **Out of scope.** Optional **Threat model** when the default (hostile users and callers, an honest but fallible team) is wrong.
    - A UI interaction or architecture with no precedent in the repo: build 2 or 3 throwaway versions before choosing (`principles/exhaust-the-design-space.md`).
 5. `grd plan check` until it passes.
@@ -51,10 +51,10 @@ Sizes only move up. Meeting a migration or a contract halfway moves an M to L: l
 
 ## Stage 1. Each PR
 
-1. Branch and `grd pr start PR<n>`. Independent PRs (no `After:` line) can run at once, each in its own worktree with its own port and database (`principles/separate-before-serializing-shared-state.md`). `grd status` lists what can start.
+1. Branch and `grd pr start PR<n>`. The base is the branch grd recorded for the PR in its `After:` line (trunk once that PR is merged and its branch deleted), else trunk, and grd prints which. It refuses when that PR has not started, or its branch is gone and not merged: pass `--base`. Independent PRs (no `After:` line) can run at once, each in its own worktree with its own port and database (`principles/separate-before-serializing-shared-state.md`). `grd status` lists what can start.
 2. Before changing code you do not understand, run `grounded-investigate` on the decision it forces.
-3. Write the tests first, with an assertion message that names the behavior (`LOST_CENTS`). Test the behavior, not the implementation (`principles/test-behavior-not-implementation.md`). Then the code. Commit.
-4. `grd redfirst --expect "<that message>" -- <test command>`. A PR with no new behavior and no new test file: `grd redfirst skip --why "..."`. No test is better than a bad one.
+3. Write the tests first, with an assertion message that names the behavior (`LOST_CENTS`). Test the behavior, not the implementation (`principles/test-behavior-not-implementation.md`). When the tests use new code the base cannot compile (a new module, crate or API), commit them with a skeleton first: the new API with naive bodies (identity, a plain count, no checks). Then the code. Commit.
+4. `grd redfirst --expect "<that message>" -- <test command>`, with `--stub <skeleton commit>` when there is a skeleton: grd runs the base once as it is, then applies the skeleton's changes as a patch on a fresh copy of the base, under the PR's final tests. When the tests pass on the plain base, grd refuses: the skeleton made the red, not the change. A skeleton that changes a file the PR's final diff leaves as it was is refused too: it only breaks what the base already does. `grd evidence <An> --red` takes `--stub` too, and refuses a base run that exits 126 or 127 (the command was not found or could not run). A red caused only by a missing file, a compile error, or a script or target the base lacks (`npm run x`, `make x`, `cd tools && ./x`) is not a red: the test must fail on behavior. A PR with no new behavior and no new test file: `grd redfirst skip --why "..."`. No test is better than a bad one.
 5. While you build: a single proof with `grd evidence A<n>`, or `grd check`. Do not rerun everything after each commit.
 6. `grd deps` after adding a dependency. `grd scan` for secrets. `grd blast`: a file outside the plan means the plan was wrong (update it) or the change leaked (revert it).
 7. **Verify** on the real surface (`shared/verify.md`): `grd verify doctor`, then `grd verify`. Seen red once with `grd verify red <An> --why`. For a PR with a `UI:` line the polish passes are part of this step (`grounded-polish`, at most 2 passes).
