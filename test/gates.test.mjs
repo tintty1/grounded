@@ -62,6 +62,9 @@ const PLAN = `# Feature: Split a bill
 ## Brief
 let people split a bill
 
+## In my words
+The owner wants this, restated in my own words.
+
 ## Goal
 Split a bill between people so that no cent is lost.
 

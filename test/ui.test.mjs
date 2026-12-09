@@ -100,7 +100,7 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   run('git add -A && git commit -qm base && git checkout -qb pr1');
   await grd(dir, ['init', 'export']);
   const plan = (await grd(dir, ['plan', 'path'])).trim();
-  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
+  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## In my words\nThe owner wants an export page.\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n  Verify: manual: open /clean.html and see the page\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
   await grd(dir, ['config', 'set', 'redfirst.required', 'false']);
   await grd(dir, ['config', 'set', 'check.none', 'static page']);
   await grd(dir, ['config', 'set', 'polish.passes', '1']);
@@ -137,22 +137,21 @@ test('a PR with a UI line needs judged polish passes and clean final screens', {
   fs.writeFileSync(reply, 'NO FINDINGS\n');
   await grd(dir, ['config', 'set', 'polish.command', `cat > /dev/null; cat ${reply}`]);
 
-  await grd(dir, ['shots', '--final']);
-  // The accepted fix has not been seen by the judge yet.
-  assert.match(await grd(dir, ['finish'], { ok: false }), /polish pass 1 accepted 1 finding/);
-  fs.writeFileSync(reply, 'NO FINDINGS\n');
-  await grd(dir, ['polish', 'prompt']);
-  await grd(dir, ['polish', 'run']);
+  // The pass limit is final: no extra pass to judge the last fix. The final screens still measure it.
+  assert.match(await grd(dir, ['polish', 'prompt'], { ok: false }), /1 of 1 polish passes are done: that is the limit/);
 
   // --final cannot be narrowed to fewer pages or sizes.
   await grd(dir, ['shots', '--final', '/clean.html'], { ok: false });
   await grd(dir, ['shots', '--final', '--sizes', '375x700'], { ok: false });
   await grd(dir, ['shots', '--final']);
   const done = await grd(dir, ['finish']);
-  assert.match(done, /- Screens: 2 polish pass\(es\) judged by a second model, then final 0 errors/);
+  assert.match(done, /polish pass 1 accepted 1 finding\(s\) at the pass limit: those fixes were not judged again/);
+  assert.match(done, /- Screens: 1 polish pass\(es\) judged by a second model, then final 0 errors/);
+  assert.match(done, /NOT VERIFIED YET, waiting on the owner's check: A1 \(open \/clean\.html and see the page\)/);
+  assert.match(done, /Open for you \(1\):\n {2}- PR1 A1 needs your check: open \/clean\.html and see the page/);
   const evidence = fs.readFileSync(done.match(/Evidence saved: (\S+)/)[1], 'utf8');
   assert.match(evidence, /### Screens/);
-  assert.match(evidence, /Errors\/warnings per pass: 0\/0 → 0\/0 → final 0\/0/);
+  assert.match(evidence, /Errors\/warnings per pass: 0\/0 → final 0\/0/);
 
   // Changing the sizes after the final run makes it no longer match.
   await grd(dir, ['config', 'set', 'ui.sizes', '375x700']);
@@ -171,7 +170,7 @@ test('light mode skips the polish passes but still needs clean final screens', {
   run('git add -A && git commit -qm base && git checkout -qb pr1');
   await grd(dir, ['init', 'export', '--light']);
   const plan = (await grd(dir, ['plan', 'path'])).trim();
-  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
+  fs.writeFileSync(plan, `# Feature: Export\n\n## Brief\nexport\n\n## In my words\nThe owner wants an export page.\n\n## Goal\nExport invoices.\n\n## Asks\n- A1: page exists\n  Proof: \`test -f page.txt\`\n  Verify: manual: open /clean.html and see the page\n\n## Riskiest unknown\nnone really. If no, nothing changes.\n\n## Must not break\nthe page, guarded by A1.\n\n## PRs\n- PR1: page\n  Asks: A1\n  Files: page.txt\n  UI: /clean.html\n\n## Out of scope\nnothing\n`);
   await grd(dir, ['config', 'set', 'redfirst.required', 'false']);
   await grd(dir, ['config', 'set', 'check.none', 'static page']);
   await grd(dir, ['config', 'set', 'ui.baseUrl', base]);

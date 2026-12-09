@@ -5,11 +5,16 @@ import path from 'node:path';
 import { checkProblem, configuredChecks, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
-import { cachedRun, readEvidence, runEvidence, runKnockout, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
+import { cachedRun, readEvidence, runEvidence, runKnockout, runProofRed, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
+import { addBlock, awayState, openBlocks, parseTime, readBlocks, resolveBlock, setAway, setHere } from '../lib/away.mjs';
+import { hooksInstalled, preAskHook, stopHook } from '../lib/hooks.mjs';
+import { teammatePrompt } from '../lib/prreview.mjs';
+import { doctorAdvice, initRecipe, manualVerify, RECIPE_FILE, runDoctor, runVerify, verifyRed } from '../lib/verify.mjs';
+import { audit, budgetInfo, budgetLine, formatOpen, go, openForYou, park, report, setBudget, wrapProblem } from '../lib/yolo.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
 import { cardErrors, closeInvestigation, dropInvestigation, listInvestigations, minutesOpen, openInvestigation } from '../lib/investigate.mjs';
-import { checkPlan, PLAN_TEMPLATE, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
+import { checkPlan, FIX_TEMPLATE, needsPreMortem, PLAN_TEMPLATE, planOpts, planPath, prFromPlan, readPlan } from '../lib/plan.mjs';
 import { buildPolishPrompt, passes as polishPasses, polishDir, polishState, recordJudge, runPolishJudge } from '../lib/polish.mjs';
 import {
   buildReviewPrompt, notIndependent, planReviewProblem, recordReviewer, reviewersLabel, reviewerLabel, reviewOptions, reviewState, runReviewer,
@@ -22,13 +27,15 @@ import {
   parseArgs, readConfig, readState, repoRoot, setConfig, shAsync, short, staleReason, startedPrs, toRepoPath, writeState,
 } from '../lib/util.mjs';
 
-const HELP = `grd: plan, investigate, prove and review a feature in small PRs
+const HELP = `grd: plan, investigate, verify, prove and review work in small PRs, and never stall on a question
 
 Feature
-  grd init <slug> [--title "..."] [--light]
+  grd init <slug> [--title "..."] [--light | --yolo]
                                        start a feature (or switch to it) and write the plan template.
-                                       --light: one or two PRs, nothing costly to reverse: no plan pre-mortem,
-                                       no polish passes, one review round
+                                       --light: size M, nothing costly to undo: no plan pre-mortem, no polish passes,
+                                       one review round. --yolo: a hands-off build after the owner's go (grounded-yolo)
+  grd fix <slug> --repro "<cmd>" [--title "..."] [--light]
+                                       a bug fix: one PR whose A1 proof is the reproduction, no pre-mortem
   grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
   grd plan path                         print the plan file path
   grd plan accept-scope --why "..."     the owner agreed to the asks and PRs added after the pre-mortem
@@ -66,7 +73,35 @@ Proof
   grd scan                              secret scan of the diff: key patterns, .env files
   grd scan allow <id> --why "..."       mark a hit as not a secret (a fixture, a public key)
 
+Verify (on the real surface: the running app, API or CLI)
+  grd verify                            the doctor first, then every Verify line of this PR's asks, at HEAD
+  grd verify init                       write grounded-verify.json at the repo root (commit it): launch, doctor, baseUrl ...
+  grd verify doctor                     is the app up?
+  grd verify red <An> --why "<how>"     with the feature switched off, the Verify must fail (seen failing once)
+  grd verify manual <An> [--done "<what you saw>"]
+                                       a step only the owner can do: pending until --done
+  grd evidence <An> --red               the ask's proof at the base with this PR's tests: must fail (seen failing once)
+
+Owner and away mode
+  grd away [--until <HH:MM | +4h>]      the owner is away: questions are decided, logged and listed, not asked
+  grd here                              the owner is back: away mode off, and what is open for them
+  grd open                              Open for you: blockers, parked PRs, cuts since the go, manual checks, guesses
+  grd block "<question>" --why irreversible|direction|contradiction
+                                       the only way to wait for the owner; grd block list | resolve <Bn> "<answer>"
+  grd hook stop|pre-ask                 Claude Code hooks (scripts/install.sh --hooks); they act only in away mode
+
+Hands-off runs (grounded-yolo)
+  grd budget [--until <HH:MM | ISO | +4h>]
+                                       a clock the agent can read; at 80% grd pr start refuses new PRs
+  grd go                                the owner's go: the plan is frozen as it is now, away mode lasts the budget
+  grd park <PRn> --why "<hard stop>" --question "<what the owner must decide>"
+                                       park a PR that needs a hard stop; capped, then the run wraps up
+  grd audit                             what drifted from the plan at the go, and a prompt for an auditor on another model
+  grd report                            the final report: what works, cut, parked, open for you, try-it script
+
 Review
+  grd review pr <number> [--repo owner/name]
+                                       a teammate's PR: gather it with gh and write the reviewer's prompt (read-only)
   grd review prompt [--plan] [--full]   write the reviewer's prompt for the next round (--plan: the pre-mortem).
                                        Round 1 is a full review; later rounds check the fixes in the changes since
                                        the last round. --full: a full review again
@@ -92,8 +127,8 @@ Finish
 Settings
   grd config get | grd config set <key> <value>
     review.command   a command that reads a prompt on stdin and prints the review (a different model)
-    review.panel     a JSON list of such commands, run side by side for a full round, like '["codex exec -","claude -p --model x"]'
-    review.rounds    default 3: rounds per PR, final except for a fix to a high finding
+    review.panel     a JSON list of such commands, run side by side for a full round of an L feature, like '["codex exec -","claude -p --model x"]'
+    review.rounds    default 2: rounds per PR, final except for a fix to a high finding
     review.planRounds  default 2: the pre-mortem and one check of its fixes
     review.stopAt    high|medium|low, default medium: findings below it need no triage and become follow-ups
     review.sameModelOk  "<why>": allow a round reviewed only by the builder's model (shown in the PR body)
@@ -144,6 +179,7 @@ async function shoot(root, config, outDir, targets, flags, label) {
 async function main(argv) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return print(HELP);
+  if (cmd in ANYWHERE) return await ANYWHERE[cmd](rest);
   const root = repoRoot();
   const handler = COMMANDS[cmd];
   if (!handler) fail(`unknown command ${cmd}: run grd help`);
@@ -176,28 +212,89 @@ function printPass(p, builder) {
   if (w) print(`warning: ${w}`);
 }
 
+// PRs with a PR body: grd finish passed for them.
+const finishedPrs = (dir) => fs.readdirSync(dir).map((f) => f.match(/^pr-body-(PR\d+)\.md$/)?.[1]).filter(Boolean).sort((a, b) => Number(a.slice(2)) - Number(b.slice(2)));
+
+const readStdin = () => {
+  try {
+    return JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+  } catch {
+    return {};
+  }
+};
+
+// Commands that work outside a repository: away mode is about the person, and hooks run wherever a session runs.
+const ANYWHERE = {
+  away(argv) {
+    const a = parseArgs(argv);
+    const until = a.flags.until && a.flags.until !== true ? parseTime(a.flags.until) : a._[0] ? parseTime(a._[0]) : null;
+    const rec = setAway({ until, reason: a.flags.why && a.flags.why !== true ? a.flags.why : '' });
+    print(`away mode on${rec.until ? ` until ${rec.until}` : ''}: questions are decided with the ask test, logged and listed in Open for you. Only an irreversible or outward action, product direction with no default, or a real contradiction waits, recorded with grd block.`);
+    if (!hooksInstalled()) print('warning: the away hooks are not installed, so nothing enforces this: `scripts/install.sh --hooks` in the grounded repo');
+  },
+  here() {
+    const was = setHere();
+    print(was ? `away mode off (it was on since ${was.since})` : 'away mode was already off');
+    let root = null;
+    try {
+      root = repoRoot();
+    } catch {
+      return;
+    }
+    const cur = fs.existsSync(path.join(gdDir(root), 'current')) ? currentFeature(root).dir : null;
+    print(formatOpen(openForYou(root, cur)));
+  },
+  hook(argv) {
+    // A hook must never break the session: any error lets the action through.
+    try {
+      const input = readStdin();
+      const out = argv[0] === 'stop' ? stopHook(input, input.cwd || process.cwd()) : argv[0] === 'pre-ask' ? preAskHook(input) : null;
+      if (out) print(JSON.stringify(out));
+    } catch {
+      /* let it through */
+    }
+  },
+};
+
 const COMMANDS = {
   init(root, argv) {
-    const a = parseArgs(argv, ['light']);
+    const a = parseArgs(argv, ['light', 'yolo']);
     const slug = a._[0];
     if (!slug || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(slug)) fail('give a slug: lowercase words joined by hyphens, like invoice-export');
+    if (a.flags.light && a.flags.yolo) fail('--yolo is for an L-size build run hands-off: it cannot be light');
     ensureExcluded(root);
     const dir = path.join(gdDir(root), 'features', slug);
     const isNew = !fs.existsSync(dir);
     fs.mkdirSync(dir, { recursive: true });
     if (isNew) {
-      fs.writeFileSync(planPath(dir), PLAN_TEMPLATE(a.flags.title || slug));
-      writeState(dir, { slug, created: nowIso(), light: !!a.flags.light });
+      fs.writeFileSync(planPath(dir), PLAN_TEMPLATE(a.flags.title || slug, { yolo: !!a.flags.yolo }));
+      writeState(dir, { slug, created: nowIso(), version: 2, light: !!a.flags.light, ...(a.flags.yolo ? { yolo: {} } : {}) });
     } else if (a.flags.light) writeState(dir, { ...readState(dir), light: true });
     fs.writeFileSync(path.join(gdDir(root), 'current'), slug + '\n');
-    const light = readState(dir).light ? ' (light mode: no plan pre-mortem, no polish passes, one review round)' : '';
-    print(isNew ? `started ${slug}${light}. Write the plan: ${planPath(dir)}` : `switched to ${slug}${light}`);
+    const st = readState(dir);
+    const mode = st.light ? ' (light mode: no plan pre-mortem, no polish passes, one review round)' : st.yolo ? ' (hands-off: write the Decision policy, Hard stops and Grants sections, set `grd budget`, then `grd go` after the owner says go)' : '';
+    print(isNew ? `started ${slug}${mode}. Write the plan: ${planPath(dir)}` : `switched to ${slug}${mode}`);
+  },
+
+  fix(root, argv) {
+    const a = parseArgs(argv, ['light']);
+    const slug = a._[0];
+    if (!slug || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(slug)) fail('give a slug: lowercase words joined by hyphens, like refund-double-count');
+    if (!a.flags.repro || a.flags.repro === true) fail('--repro is required: the command that reproduces the bug and fails today, like "npm test -- refund"');
+    ensureExcluded(root);
+    const dir = path.join(gdDir(root), 'features', slug);
+    if (fs.existsSync(dir)) fail(`${slug} exists already: \`grd init ${slug}\` switches to it`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(planPath(dir), FIX_TEMPLATE(a.flags.title || slug, a.flags.repro));
+    writeState(dir, { slug, created: nowIso(), version: 2, light: !!a.flags.light, fix: true });
+    fs.writeFileSync(path.join(gdDir(root), 'current'), slug + '\n');
+    print(`started the fix ${slug}: one PR, A1's proof is \`${a.flags.repro}\`, no pre-mortem, ${a.flags.light ? 'one review round' : `up to ${readConfig(root).review.rounds} review rounds`}. Fill in the plan: ${planPath(dir)}`);
   },
 
   plan: sub('plan', {
     check(root) {
       const { dir } = currentFeature(root);
-      const errors = checkPlan(readPlan(dir));
+      const errors = checkPlan(readPlan(dir), planOpts(readState(dir)));
       if (errors.length) fail(`the plan is not ready:\n  ${errors.join('\n  ')}`);
       print('plan ok');
     },
@@ -221,11 +318,15 @@ const COMMANDS = {
       const a = parseArgs(argv);
       const { dir } = currentFeature(root);
       const plan = readPlan(dir);
-      const errors = checkPlan(plan);
+      const state = readState(dir);
+      const errors = checkPlan(plan, planOpts(state));
       if (errors.length) fail(`fix the plan first (grd plan check):\n  ${errors.join('\n  ')}`);
       const pr = prFromPlan(plan, a._[0]);
-      const state = readState(dir);
-      if (!state.light) {
+      const wrap = wrapProblem(state);
+      if (wrap) fail(wrap);
+      if (state.yolo && !state.yolo.go) fail('a hands-off feature starts its PRs after the owner\'s go: `grd go`');
+      if ((state.parked || []).some((p) => p.pr === pr.id)) fail(`${pr.id} is parked: ${(state.parked || []).find((p) => p.pr === pr.id).question}`);
+      if (needsPreMortem(state)) {
         const p = planReviewProblem(dir, readConfig(root));
         if (p) fail(`${p}. For a change of one or two PRs with nothing costly to reverse, \`grd init ${state.slug} --light\` skips the pre-mortem`);
         const grew = scopeProblem(dir, state);
@@ -255,15 +356,21 @@ const COMMANDS = {
     const config = readConfig(root);
     const state = readState(dir);
     const plan = readPlan(dir);
-    const planErrors = checkPlan(plan);
-    print(`feature ${slug}: ${plan.title}${state.light ? ' (light mode)' : ''}`);
+    const planErrors = checkPlan(plan, planOpts(state));
+    print(`feature ${slug}: ${plan.title}${state.fix ? ` (bug fix${state.light ? ', light' : ''})` : state.light ? ' (light mode)' : state.yolo ? ` (hands-off${state.yolo.go ? `, go at ${state.yolo.go.ts}` : ', waiting for the go'})` : ''}`);
+    const away = awayState();
+    if (away) print(`away mode: on${away.until ? ` until ${away.until}` : ''} (questions are decided and listed, not asked)`);
+    const budget = budgetInfo(state);
+    if (budget) print(`budget: ${budgetLine(budget)}`);
+    const open = openForYou(root, dir);
+    if (open.length) print(`open for you: ${open.length} (\`grd open\`), first: ${open[0].text}`);
     if (planErrors.length) {
       print(`plan: ${planErrors.length} problem(s), first: ${planErrors[0]}`);
       return print('next: finish the plan, then `grd plan check`');
     }
     const cur = currentPr(root, state);
     const started = startedPrs(state);
-    if (!state.light) {
+    if (needsPreMortem(state)) {
       const planReview = reviewState(null, dir, 'plan', reviewOptions(config, { plan: true }));
       print(`plan review: ${planReview.rounds.length} round(s), ${planReview.done ? 'done' : planReview.blocker}`);
       const grew = scopeProblem(dir, state);
@@ -273,11 +380,12 @@ const COMMANDS = {
     if (started.length) print(`PRs started: ${started.map((s) => `${s.pr}${s.branch ? ` on ${s.branch}` : ''}`).join(', ')}`);
     const ready = plan.prs.filter((p) => !started.some((s) => s.pr === p.id) && p.after.every((d) => started.some((s) => s.pr === d)));
     if (ready.length) print(`can start now: ${ready.map((p) => `${p.id}${p.after.length ? ` (on ${p.after.join(', ')})` : ' (from trunk, in its own worktree)'}`).join(', ')}`);
-    const open = listInvestigations(dir).filter((i) => !i.closed);
-    for (const i of open) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
+    const openInv = listInvestigations(dir).filter((i) => !i.closed);
+    for (const i of openInv) print(`open ${i.id} (${minutesOpen(i)}/${i.timebox} min${minutesOpen(i) > i.timebox ? ', OVER TIME: ask or decide' : ''}): ${i.question}`);
     const decisions = readDecisions(dir);
     const guesses = decisions.filter((d) => d.confidence === 'guess');
     if (decisions.length) print(`decisions ${decisions.length}, guesses ${guesses.length}, due a grade ${dueGuesses(decisions, config.guessReviewDays).length}`);
+    if (state.yolo && !state.yolo.go) return print(budget ? 'next: the owner\'s go, then `grd go`' : 'next: `grd budget --until <HH:MM | +4h>`, then the owner\'s go and `grd go`');
     if (!cur) return print(`next: \`grd pr start ${(ready[0] || plan.prs[0]).id}\` on a branch for it`);
     const { pr, asks, base } = prContext(root, dir);
     const proven = asks.filter((a) => {
@@ -387,13 +495,22 @@ const COMMANDS = {
   }),
 
   evidence(root, argv) {
-    const a = parseArgs(argv);
+    const a = parseArgs(argv, ['red']);
     const askId = a._[0];
-    if (!askId) fail('grd evidence <An> [-- <command>]');
+    if (!askId) fail('grd evidence <An> [--red] [-- <command>]');
     const { dir } = currentFeature(root);
-    const { pr } = prContext(root, dir);
+    const { pr, base } = prContext(root, dir);
     const ask = readPlan(dir).asks.find((x) => x.id === askId);
     if (!ask) fail(`${askId} is not an ask in the plan`);
+    if (a.flags.red) {
+      const rec = runProofRed(root, dir, { pr: pr.id, base, ask, depDirs: readConfig(root).depDirs });
+      print(rec.tail);
+      if (rec.exit === 0) {
+        print(`${askId}: the proof PASSED on the base (${short(rec.base)}) with this PR's tests: it does not prove the change. Make it fail when ${askId} is broken`);
+        process.exitCode = 1;
+      } else print(`${askId}: seen failing on the base (${short(rec.base)}, exit ${rec.exit}): the proof can tell the change apart`);
+      return;
+    }
     const cmd = a.rest?.length ? joinCommand(a.rest) : ask.proof;
     if (!cmd) fail(`${askId} has no proof in the plan`);
     const { rec, out } = runEvidence(root, dir, pr.id, askId, cmd);
@@ -437,6 +554,16 @@ const COMMANDS = {
       for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r.cmd, r.cached, r.seconds)}  \`${r.cmd}\``);
       if (!rec.ok) process.exitCode = 1;
     } else print(`checks: none configured${config.check.none ? ` (${config.check.none})` : ''}`);
+    if (asks.some((x) => x.verify?.cmd)) {
+      const v = runVerify(root, dir, pr.id, asks);
+      if (v.down) {
+        print(`verify: ${doctorAdvice(v.recipe)}`);
+        process.exitCode = 1;
+      } else for (const r of v.results) {
+        print(`${r.ask} verify: exit ${r.exit} (${r.seconds}s)  \`${r.cmd}\``);
+        if (r.exit !== 0) process.exitCode = 1;
+      }
+    }
     if (wrote.length) print(`note: the proofs wrote files git sees (${wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);
     print(`${cmds.length} command(s) at ${short(sha)} in ${Math.round((Date.now() - started) / 1000)}s${process.exitCode ? ': something FAILED' : ': all passed'}`);
   },
@@ -475,6 +602,10 @@ const COMMANDS = {
       const stopAt = readConfig(root).review.stopAt;
       const kindNote = (r) => (r.kind === 'fix' ? '\nThis is a fix check: the reviewer gets the last findings, your answers and the changes since.' : '');
       if (a.flags.plan) {
+        const state = readState(dir);
+        if (!needsPreMortem(state)) fail(`${state.fix ? 'a bug fix' : 'light mode'} has no plan pre-mortem`);
+        if (!planReviewProblem(dir, readConfig(root)) && startedPrs(state).length)
+          fail('the plan review is done and frozen: a PR has started. Plan edits reach the reviewer through the PR rounds; an ask or PR added since needs the owner\'s yes (`grd plan accept-scope`)');
         const r = buildReviewPrompt(root, dir, { scope: 'plan', plan: true, threat, full: !!a.flags.full, stopAt });
         return print(`plan review round ${r.n}: ${r.ask}${kindNote(r)}`);
       }
@@ -489,7 +620,8 @@ const COMMANDS = {
       const { dir } = currentFeature(root);
       const config = readConfig(root);
       const scope = a.flags.plan ? 'plan' : prContext(root, dir).pr.id;
-      const round = await runReviewer(dir, scope, config, root);
+      const state = readState(dir);
+      const round = await runReviewer(dir, scope, config, root, { panel: !state.light && !state.fix });
       printRound(round, config);
     },
     record(root, argv) {
@@ -511,6 +643,11 @@ const COMMANDS = {
       for (const r of s.rounds) print(`round ${r.n} ${r.kind} (${reviewersLabel(r.reviewers)}): ${!r.findings ? 'waiting for findings' : r.findings.none ? 'no findings' : `${r.findings.items.length} finding(s), ${r.triage.length} triaged`}`);
       if (s.followups.length) print(`follow-ups (deferred or below the ${s.stopAt} bar): ${s.followups.length}`);
       print(s.done ? `review done${s.unreviewed ? `: ${s.unreviewed}` : ''}` : `review not done: ${s.blocker}`);
+    },
+    pr(root, argv) {
+      const a = parseArgs(argv);
+      const r = teammatePrompt(root, a._[0], { repo: a.flags.repo });
+      print(`PR #${a._[0]} ${r.title}: round ${r.n}${r.recheck ? ' (a re-check of the changes since the last round)' : ''}${r.large ? ', a large PR: the reviewer maps it first and reviews the riskiest slice' : ''}\nprompt ${r.ask}\nGive it to a reviewer (a second model for a big or risky PR) and save the reply as ${path.join(r.dir, 'findings.md')}. Draft the comments locally: nothing is posted until the owner says so.`);
     },
   }),
 
@@ -618,8 +755,10 @@ const COMMANDS = {
       const done = polishPasses(dir, pr.id);
       const open = done.find((p) => p.problems.length);
       if (open) fail(`pass ${open.n} is not finished:\n  ${open.problems.join('\n  ')}`);
+      if (done.length >= config.polish.passes)
+        fail(`${done.length} of ${config.polish.passes} polish passes are done: that is the limit. Measure what is left instead of nudging it, then \`grd shots --final\``);
       const n = done.length + 1;
-      const total = Math.max(config.polish.passes, n);
+      const total = config.polish.passes;
       const shotsDir = path.join(polishDir(dir, pr.id), `pass-${n}`);
       const report = await shoot(root, config, shotsDir, pr.ui, a.flags, `${pr.id} polish pass ${n}`);
       const ask = buildPolishPrompt(dir, { pr: pr.id, asks, plan, n, total, report, shotsDir });
@@ -657,6 +796,110 @@ const COMMANDS = {
     if (!r.ok) fail(`not ready, ${r.errors.length} problem(s):\n  ${r.errors.join('\n  ')}`);
     print(r.body);
     print(`\nPR body saved: ${r.file}\nEvidence saved: ${r.evidenceFile} (post it as a PR comment)`);
+    print(`\n${formatOpen(openForYou(root, dir))}`);
+  },
+
+  verify: sub('verify', {
+    run(root) {
+      const { dir } = currentFeature(root);
+      const { pr, asks } = prContext(root, dir);
+      const manual = asks.filter((x) => x.verify?.manual);
+      for (const m of manual) manualVerify(dir, pr.id, m);
+      if (!asks.some((x) => x.verify?.cmd)) return print(manual.length ? `only manual checks: ${manual.map((m) => m.id).join(', ')} wait for the owner (\`grd open\`)` : `${pr.id}: no ask has a Verify line`);
+      const v = runVerify(root, dir, pr.id, asks);
+      if (v.down) fail(doctorAdvice(v.recipe));
+      print(`doctor: ok at ${short(v.doctor.sha)}${v.doctor.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+      for (const r of v.results) print(`${r.ask}: exit ${r.exit} (${r.seconds}s)  \`${r.cmd}\`${r.exit ? `  see ${path.join(dir, r.log)}` : ''}`);
+      if (manual.length) print(`waiting on the owner: ${manual.map((m) => `${m.id} (${m.verify.manual})`).join('; ')}`);
+      if (v.results.some((r) => r.exit !== 0)) process.exitCode = 1;
+    },
+    init(root) {
+      print(`wrote ${initRecipe(root)}: fill in launch and doctor at least, then commit it. Every worktree and teammate starts the app the same way`);
+    },
+    doctor(root) {
+      const { dir } = currentFeature(root);
+      const { rec, recipe } = runDoctor(root, dir);
+      if (rec.exit !== 0) fail(`${doctorAdvice(recipe)}\n${rec.tail}`);
+      print(`doctor: ok (\`${rec.cmd}\`)`);
+    },
+    red(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const { pr, asks } = prContext(root, dir);
+      const ask = asks.find((x) => x.id === a._[0]);
+      if (!ask) fail(`grd verify red <An> --why "..." (asks of ${pr.id}: ${asks.map((x) => x.id).join(', ')})`);
+      const rec = verifyRed(root, dir, pr.id, ask, a.flags.why);
+      print(`${ask.id}: seen failing with the feature off (${rec.why}), exit ${rec.exit}. Switch the feature back on before \`grd verify\``);
+    },
+    manual(root, argv) {
+      const a = parseArgs(argv);
+      const { dir } = currentFeature(root);
+      const { pr, asks } = prContext(root, dir);
+      const ask = asks.find((x) => x.id === a._[0]);
+      if (!ask) fail(`grd verify manual <An> [--done "<what you saw>"]`);
+      const rec = manualVerify(dir, pr.id, ask, a.flags.done);
+      print(rec.done ? `${ask.id}: checked by the owner: ${rec.done.what}` : `${ask.id}: waiting for the owner: ${rec.steps}`);
+    },
+  }, 'run'),
+
+  block: sub('block', {
+    add(root, argv) {
+      const a = parseArgs(argv);
+      const b = addBlock(root, a._.join(' '), a.flags.why);
+      print(`${b.id} BLOCKING since ${b.ts} (${b.why}): ${b.question}\nFinish every piece of work that does not depend on it, then stop. It is first on the Open for you list.`);
+    },
+    list(root) {
+      const all = readBlocks(root);
+      if (!all.length) return print('no blockers');
+      for (const b of all) print(`${b.id} [${b.resolved ? `resolved: ${b.resolved.answer}` : `OPEN since ${b.ts}`}] (${b.why}) ${b.question}`);
+    },
+    resolve(root, argv) {
+      const [id, ...answer] = argv;
+      const b = resolveBlock(root, id, answer.join(' '));
+      print(`${b.id} resolved: ${b.resolved.answer}`);
+    },
+  }, 'add'),
+
+  open(root) {
+    const cur = fs.existsSync(path.join(gdDir(root), 'current')) ? currentFeature(root).dir : null;
+    print(formatOpen(openForYou(root, cur)));
+  },
+
+  budget(root, argv) {
+    const a = parseArgs(argv);
+    const { dir } = currentFeature(root);
+    if (a.flags.until) print(`budget: ${budgetLine(setBudget(dir, parseTime(a.flags.until)))}`);
+    else print(`budget: ${budgetLine(budgetInfo(readState(dir)))}`);
+  },
+
+  go(root) {
+    const { dir } = currentFeature(root);
+    const r = go(dir, { planReviewProblem: needsPreMortem(readState(dir)) ? planReviewProblem(dir, readConfig(root)) : null });
+    print(`go recorded at ${r.ts} (plan ${r.planHash}). Away mode is on until ${r.away.until}: questions are decided by the plan's Decision policy and listed, not asked. ${budgetLine(r.budget)}`);
+    if (!hooksInstalled()) print('warning: the away hooks are not installed, so nothing enforces away mode: `scripts/install.sh --hooks` in the grounded repo');
+    print(`next: ${readPlan(dir).prs.filter((p) => !p.after.length).map((p) => p.id).join(', ')} can start now, each on its own branch and worktree`);
+  },
+
+  park(root, argv) {
+    const a = parseArgs(argv);
+    const { dir } = currentFeature(root);
+    const r = park(dir, a._[0], { why: a.flags.why, question: a.flags.question });
+    print(`${a._[0]} parked. Leave a stub or a flag that is off, give the stub its own Verify (it must not crash), and carry on with the other PRs.`);
+    if (r.cap) print(`cap reached (${r.cap}): wrap up now. No new PRs: finish or flag off what is half done, then \`grd report\``);
+  },
+
+  audit(root) {
+    const { dir } = currentFeature(root);
+    const r = audit(root, dir, { finished: finishedPrs(dir) });
+    print(fs.readFileSync(r.file, 'utf8'));
+    print(`prompt for the auditor ${r.askFile}\nGive it to a reviewer on another model and save its reply next to it as audit-${r.n}-findings.md. Fix what drifted, or log why it stands with grd decide.`);
+  },
+
+  report(root) {
+    const { dir } = currentFeature(root);
+    const r = report(root, dir, { finished: finishedPrs(dir) });
+    print(r.text);
+    print(`\nreport saved: ${r.file}`);
   },
 
   config: sub('config', {
