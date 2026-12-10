@@ -9,6 +9,7 @@ Passing tests do not prove the feature works. Verify runs the path a user takes,
 | Logic only, nothing a user touches | Nothing more: the proof and the checks are enough | `pytest tests/test_totals.py` |
 | API or webhook | A request to the running server with the check in the command | `curl -s :3011/api/export \| jq -e '.rows\|length > 0'` |
 | CLI or script | Run it on a real input and compare the output | the CLI on a fixture folder, `diff` against the expected output |
+| Library or engine, no server | A script that loads the built artifact through the host users load it with | `node verify/export.mjs`, loading `dist/runtime.wasm` through the Node loader |
 | Background job | Trigger it once, then read the row it should change | run the sweep, then `psql -c "select status ..."` with a check |
 | A screen or user flow | A Playwright steps file of the flow, screenshots at 3 sizes | `grd shots --steps e2e/export.json` |
 | Already covered by the e2e suite | Only the matching spec, never the whole suite | `npx playwright test export.spec.ts` |
@@ -49,6 +50,12 @@ A Verify command must reach the surface: the base URL, the CLI binary, or `grd s
 - `seed`, `login`, `logs`, `stop`: how to load data, get a session, read the logs, and shut it down
 
 Give each worktree its own port and database, so PRs built side by side do not share a server.
+
+## A library or engine
+
+A library or engine has no server. Its real surface is the built artifact (a wasm module, a native library, a package) loaded through the host its users load it with (a Node or Python loader, a browser page). `grd verify init --kind library` writes a recipe without `baseUrl`, `login` or `seed`: `launch` is the build command, `doctor` checks that the artifact exists, `host` names the loader. `grd verify` runs `launch` at HEAD before the doctor, and `grd prove` runs it before any proof or check, so nothing is checked against an artifact built from an older commit. grd records the commit each build ran at, per branch (each worktree builds its own artifact), and `grd finish` refuses a proof or Verify that ran on an artifact not built at its commit. Keep the build safe to run again, and gitignore what it writes.
+
+A Verify is a script that loads the built artifact through that host and checks the ask on a real input. It is never the unit-test runner: the unit tests run the source, not what users load. For its red run, build the artifact from the base yourself and run `grd verify red`: it does not rebuild. The next `grd verify` builds from HEAD again.
 
 Without a recipe the agent works out how to launch the app again on every task, or quietly falls back to unit tests.
 

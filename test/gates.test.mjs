@@ -136,7 +136,7 @@ test('check gate: configured commands must pass at HEAD on a clean tree, and a r
   grd(dir, ['review', 'run']);
   const { body, evidence } = finished(dir);
   assert.match(evidence, /\| unit \| `test -f src\/split\.mjs` \| pass at [0-9a-f]{8} \|\n\| lint \|[^\n]*\n\| typecheck \| `test -d src` \| pass/);
-  assert.match(body, /- Checks: unit pass, lint pass, typecheck pass at [0-9a-f]{8}/);
+  assert.match(body, /- Checks: unit pass, lint pass \(credited from unit's run\), typecheck pass at [0-9a-f]{8}/);
   assert.match(body, /Contract changes declared in the plan: adds export split\(total, n\)/);
 
   // A later commit makes it stale.

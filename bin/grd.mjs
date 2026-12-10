@@ -5,11 +5,11 @@ import path from 'node:path';
 import { checkProblem, configuredChecks, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
-import { cachedRun, readEvidence, runEvidence, runKnockout, runProofRed, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
+import { cachedRun, creditNote, lastRecordedCommit, readEvidence, runEvidence, runKnockout, runProofRed, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
 import { addBlock, awayState, openBlocks, parseTime, readBlocks, resolveBlock, setAway, setHere } from '../lib/away.mjs';
 import { hooksInstalled, preAskHook, stopHook } from '../lib/hooks.mjs';
 import { teammatePrompt } from '../lib/prreview.mjs';
-import { doctorAdvice, initRecipe, manualVerify, RECIPE_FILE, runDoctor, runVerify, verifyRed } from '../lib/verify.mjs';
+import { buildArtifact, buildProblem, doctorAdvice, initRecipe, libraryRecipe, manualVerify, RECIPE_FILE, runDoctor, runVerify, verifyRed } from '../lib/verify.mjs';
 import { audit, budgetInfo, budgetLine, formatOpen, go, openForYou, park, report, setBudget, wrapProblem } from '../lib/yolo.mjs';
 import { evaluate, finish, prContext } from '../lib/finish.mjs';
 import { blast, cochange } from '../lib/insight.mjs';
@@ -39,9 +39,11 @@ Feature
   grd plan check                        refuse a plan with no proofs, no riskiest unknown, uncovered asks
   grd plan path                         print the plan file path
   grd plan accept-scope --why "..."     the owner agreed to the asks and PRs added after the pre-mortem
-  grd pr start <PRn> [--base <ref>]     work on one PR of the plan on this branch. Base: the branch of the PR its
-                                       After: line names, else main/master. PRs with no After: line can be built
-                                       at once, each in its own worktree. Refuses until the plan review is done, unless --light
+  grd pr start <PRn> [--base <ref>]     work on one PR of the plan on this branch. Base: the branch grd recorded for
+                                       the PR its After: line names (trunk once that PR is merged and its branch
+                                       deleted), else main/master; it prints which. PRs with no After: line can be
+                                       built at once, each in its own worktree. Refuses until the plan review is done,
+                                       unless --light
   grd status                            where the feature and this branch's PR stand, PRs in flight, the next step
 
 Understanding
@@ -63,8 +65,10 @@ Proof
   grd prove                             every proof of this PR and every check, once each, at HEAD: run it before finish,
                                        while the reviewer works. A command that passed at this commit is not run again
   grd evidence <An> [-- <command>]      run the ask's proof at HEAD (default: the plan's Proof)
-  grd redfirst --expect "<msg>" [--tests a,b] -- <test command>
-                                       new tests fail on the base with <msg>, pass on HEAD
+  grd redfirst --expect "<msg>" [--tests a,b] [--stub <commit>] -- <test command>
+                                       new tests fail on the base with <msg>, pass on HEAD. --stub: new code the
+                                       base cannot compile. At the base, every non-test file the skeleton commit
+                                       (the new API with naive bodies, on this branch) changed is put in too
   grd redfirst skip --why "..."         a PR with no new behavior to pin and no new test file (a refactor, config, docs)
   grd check                             run the repo's unit tests, lint and typecheck (check.*) at HEAD and record them
   grd deps                              new dependencies in the diff: look each one up on its registry
@@ -75,12 +79,17 @@ Proof
 
 Verify (on the real surface: the running app, API or CLI)
   grd verify                            the doctor first, then every Verify line of this PR's asks, at HEAD
-  grd verify init                       write grounded-verify.json at the repo root (commit it): launch, doctor, baseUrl ...
+  grd verify init [--kind library]      write grounded-verify.json at the repo root (commit it): launch, doctor, baseUrl ...
+                                       --kind library: a library or engine with no server: launch builds the artifact,
+                                       doctor checks it exists, no baseUrl, login or seed. grd verify builds it first
   grd verify doctor                     is the app up?
   grd verify red <An> --why "<how>"     with the feature switched off, the Verify must fail (seen failing once)
   grd verify manual <An> [--done "<what you saw>"]
                                        a step only the owner can do: pending until --done
-  grd evidence <An> --red               the ask's proof at the base with this PR's tests: must fail (seen failing once)
+  grd evidence <An> --red [--stub <commit>]
+                                       the ask's proof at the base with this PR's tests: must fail (seen failing once).
+                                       A proof that cannot run there (exit 126/127, a script the base lacks) is refused;
+                                       --stub puts in the skeleton commit's files as for redfirst
 
 Owner and away mode
   grd away [--until <HH:MM | +4h>]      the owner is away: questions are decided, logged and listed, not asked
@@ -135,6 +144,8 @@ Settings
     builder.model    the model writing the code; a round reviewed only by it does not count
     prove.jobs       how many commands grd prove runs at once, default 1
     redfirst.required  default true
+    redfirst.code    paths or globs under a tests folder that are the code under test (a repo's own check scripts):
+                     red-first keeps them at the base's version and never asks for them to be shown red
     check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
     check.lint       the lint command, optional
     check.typecheck  the typecheck command, optional
@@ -148,6 +159,15 @@ Settings
 `;
 
 const print = (s = '') => process.stdout.write(s + '\n');
+
+// A base that names the branch checked out here (HEAD, @, @{0}, side~0 on side): the PR would be based on itself.
+// A commit sha or another branch on the same commit is fine: a new branch starts on its base.
+function baseIsThisBranch(root, base, branch) {
+  const sym = (ref) => git(root, ['rev-parse', '--symbolic-full-name', ref], { allowFail: true }) || '';
+  const lead = base.match(/^[^~^@:]*/)[0];
+  const names = [sym(base), lead ? sym(lead) : 'HEAD'];
+  return names.some((n) => n === 'HEAD' || n === `refs/heads/${branch}`);
+}
 
 async function shoot(root, config, outDir, targets, flags, label) {
   let steps = null;
@@ -338,20 +358,46 @@ const COMMANDS = {
       }
       const branch = currentBranch(root);
       if (branch === 'HEAD') fail('check out a branch for this PR first: its state is kept per branch');
-      // A PR built on another PR starts from that PR's branch; one with no After line starts from trunk.
-      const started = startedPrs(state);
-      const parents = pr.after.map((id) => {
-        const s = started.find((x) => x.pr === id && x.branch);
-        if (!s && !a.flags.base) fail(`${pr.id} comes after ${id}: start ${id} on its branch first, or pass --base`);
-        return s?.branch;
-      });
-      if (!a.flags.base && parents.length > 1) fail(`${pr.id} comes after ${pr.after.join(' and ')}: pass --base <the branch that holds both>`);
-      const base = a.flags.base || parents[0] || defaultBaseRef(root);
+      // On trunk itself, whatever --base says, the PR's commits would land on trunk.
+      const trunkName = (() => {
+        try {
+          return defaultBaseRef(root);
+        } catch {
+          return null;
+        }
+      })();
+      if (branch === trunkName) fail(`you are on ${trunkName}: create the PR's branch first (\`git checkout -b <branch>\`), then \`grd pr start ${pr.id}\``);
+      // A PR built on another PR starts from the branch grd recorded for that PR, while it exists; else from trunk.
+      if (!a.flags.base && pr.after.length > 1) fail(`${pr.id} comes after ${pr.after.join(' and ')}: pass --base <the branch that holds both>`);
+      let base = a.flags.base;
+      let why = base ? '--base' : 'trunk';
+      if (!base && pr.after.length) {
+        // Trunk only when the parent's branch is gone and its work is on trunk (merged); anything else would lose its code.
+        const parent = pr.after[0];
+        // This branch's own entry is never the parent's branch, even after a slip that started the parent here.
+        const s = startedPrs(state).findLast((x) => x.pr === parent && x.branch && x.branch !== branch);
+        if (!s && currentPr(root, state)?.pr === parent) fail(`the base ${branch} is this branch: create the PR's branch first (\`git checkout -b <branch>\`), then \`grd pr start ${pr.id}\``);
+        if (!s) fail(`${pr.id} comes after ${parent}: start ${parent} on its branch first, or pass --base`);
+        if (git(root, ['rev-parse', '--verify', '--quiet', s.branch], { allowFail: true })) [base, why] = [s.branch, `the branch of ${parent}, which ${pr.id} comes after`];
+        else {
+          const trunk = defaultBaseRef(root);
+          const last = lastRecordedCommit(root, dir, parent, s.fork);
+          const merged = last && git(root, ['merge-base', '--is-ancestor', last, trunk], { allowFail: true }) !== null;
+          if (!merged) {
+            const remote = git(root, ['rev-parse', '--verify', '--quiet', `origin/${s.branch}`], { allowFail: true }) ? ` (origin/${s.branch} exists)` : '';
+            fail(`${parent}'s branch ${s.branch} no longer exists and ${last ? `its last recorded commit ${short(last)} is not on ${trunk}` : `grd recorded no clean commit of ${parent} past where it started`}: pass --base${remote}`);
+          }
+          [base, why] = [trunk, `trunk: ${parent}'s branch ${s.branch} no longer exists, and its last recorded commit is on ${trunk}`];
+        }
+      }
+      base ||= defaultBaseRef(root);
       git(root, ['rev-parse', '--verify', base]);
+      if (baseIsThisBranch(root, base, branch)) fail(`the base ${base} is this branch: create the PR's branch first (\`git checkout -b <branch>\`), then \`grd pr start ${pr.id}\``);
       const { pr: _pr, base: _base, prStarted: _started, ...rest } = state;
-      const prs = { ...(state.prs || {}), [branch]: { pr: pr.id, base, prStarted: nowIso() } };
+      // fork: the commit the PR starts from. Only work recorded past it tells, later, whether the PR was merged.
+      const prs = { ...(state.prs || {}), [branch]: { pr: pr.id, base, fork: git(root, ['rev-parse', 'HEAD']), prStarted: nowIso() } };
       writeState(dir, { ...rest, prs });
-      print(`${pr.id}: ${pr.title}\nbranch ${branch}, base ${base}\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}${pr.api ? `\napi ${pr.api}` : ''}${state.light ? '\nlight mode' : ''}`);
+      print(`${pr.id}: ${pr.title}\nbranch ${branch}, base ${base} (${why})\nasks ${pr.asks.join(', ')}\nfiles ${pr.files.join(', ')}${pr.api ? `\napi ${pr.api}` : ''}${state.light ? '\nlight mode' : ''}`);
     },
   }),
 
@@ -501,18 +547,20 @@ const COMMANDS = {
   evidence(root, argv) {
     const a = parseArgs(argv, ['red']);
     const askId = a._[0];
-    if (!askId) fail('grd evidence <An> [--red] [-- <command>]');
+    if (!askId) fail('grd evidence <An> [--red [--stub <commit>]] [-- <command>]');
     const { dir } = currentFeature(root);
-    const { pr, base } = prContext(root, dir);
-    const ask = readPlan(dir).asks.find((x) => x.id === askId);
+    const { pr, base, asks } = prContext(root, dir);
+    // This PR's own proof of the ask when its entry has a `Proof A<n>:` line.
+    const ask = asks.find((x) => x.id === askId) || readPlan(dir).asks.find((x) => x.id === askId);
     if (!ask) fail(`${askId} is not an ask in the plan`);
+    if (a.flags.stub && !a.flags.red) fail('--stub goes with --red: `grd evidence <An> --red --stub <commit>`');
     if (a.flags.red) {
-      const rec = runProofRed(root, dir, { pr: pr.id, base, ask, depDirs: readConfig(root).depDirs });
+      const rec = runProofRed(root, dir, { pr: pr.id, base, ask, depDirs: readConfig(root).depDirs, stub: a.flags.stub });
       print(rec.tail);
       if (rec.exit === 0) {
         print(`${askId}: the proof PASSED on the base (${short(rec.base)}) with this PR's tests: it does not prove the change. Make it fail when ${askId} is broken`);
         process.exitCode = 1;
-      } else print(`${askId}: seen failing on the base (${short(rec.base)}, exit ${rec.exit}): the proof can tell the change apart`);
+      } else print(`${askId}: seen failing on the base (${short(rec.base)}${rec.stub ? ` with the skeleton ${short(rec.stub)}` : ''}, exit ${rec.exit}): the proof can tell the change apart`);
       return;
     }
     const cmd = a.rest?.length ? joinCommand(a.rest) : ask.proof;
@@ -521,7 +569,7 @@ const COMMANDS = {
     print(out.split('\n').slice(-15).join('\n'));
     print(`${askId}: exit ${rec.exit} at ${short(rec.sha)}${rec.cached ? ' (reused: it passed at this commit before)' : ''}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
     if (rec.wrote.length) print(`note: the proof writes files git sees (${rec.wrote.join(', ')}): gitignore them, or finish will see a dirty tree`);
-    if (rec.cmd !== ask.proof) print(`note: the plan's proof is \`${ask.proof}\`; finish only counts that one`);
+    if (rec.cmd !== ask.proof) print(`note: the plan's proof${ask.planProof ? ` for ${pr.id}` : ''} is \`${ask.proof}\`; finish only counts that one`);
     if (rec.exit !== 0) process.exitCode = 1;
   },
 
@@ -531,37 +579,55 @@ const COMMANDS = {
     const { pr, asks } = prContext(root, dir);
     if (isDirty(root)) fail('commit your work first: proofs and checks count only on committed code');
     const sha = git(root, ['rev-parse', 'HEAD']);
+    // A library's artifact is built from HEAD before any proof or check runs, so none of them sees an older build.
+    const library = libraryRecipe(root);
+    const build = library ? buildArtifact(root, dir, library) : null;
+    if (build) {
+      const problem = buildProblem(build);
+      print(problem ? `build: ${problem}` : `build: ok at ${short(build.sha)} (${build.seconds}s)  \`${build.cmd}\``);
+      if (problem) {
+        process.exitCode = 1;
+        return print(`nothing else ran at ${short(sha)}: ${build.exit !== 0 ? 'the build FAILED' : 'the build does not count'}`);
+      }
+    }
     const checks = configuredChecks(config);
-    // Each distinct command runs once, at most prove.jobs at a time; a pass at this commit is reused.
-    const cmds = [...new Set([...asks.map((x) => x.proof), ...checks.map((c) => c.cmd)])];
+    // Each distinct command (exact string, trimmed) runs once, at most prove.jobs at a time; a pass at this commit is
+    // reused. The first item that names a command owns the run; every other item naming it is credited from that run.
+    const key = (cmd) => cmd.trim();
+    const firsts = new Map();
+    for (const [item, cmd] of [...asks.map((x) => [x.id, x.proof]), ...checks.map((c) => [c.kind, c.cmd])]) if (!firsts.has(key(cmd))) firsts.set(key(cmd), item);
+    const cmds = [...firsts.keys()];
     const started = Date.now();
     const results = await limit(Number(config.prove.jobs) || 1, cmds.map((cmd) => async () => {
-      const hit = cachedRun(dir, sha, cmd);
+      const hit = cachedRun(root, dir, sha, cmd);
       if (hit) return [cmd, { ...hit, sha }];
       const t = Date.now();
       const r = await shAsync(cmd, { cwd: root });
       const seconds = Math.round((Date.now() - t) / 1000);
-      saveRun(dir, sha, cmd, r, seconds);
+      saveRun(root, dir, sha, cmd, r, seconds);
       return [cmd, { ...r, sha, seconds }];
     }));
     const given = new Map(results);
     const wrote = dirtyFiles(root);
-    const shown = new Set();
-    const how = (cmd, cached, seconds) => (shown.has(cmd) ? ' (same run as above)' : (shown.add(cmd), cached ? ' (reused: passed at this commit before)' : ` (${seconds}s)`));
+    const how = (rec) => (rec.credited ? ` (${creditNote(rec.credited)})` : rec.cached ? ' (reused: passed at this commit before)' : ` (${rec.seconds}s)`);
     for (const x of asks) {
-      const { rec } = runEvidence(root, dir, pr.id, x.id, x.proof, { given: given.get(x.proof), wroteAfter: wrote });
-      print(`${x.id}: exit ${rec.exit}${how(x.proof, rec.cached, rec.seconds)}  \`${x.proof}\``);
+      const first = firsts.get(key(x.proof));
+      const { rec } = runEvidence(root, dir, pr.id, x.id, x.proof, { given: given.get(key(x.proof)), wroteAfter: wrote, credited: first !== x.id ? first : null });
+      print(`${x.id}: exit ${rec.exit}${how(rec)}  \`${x.proof}\``);
       if (rec.exit !== 0) process.exitCode = 1;
     }
     if (checks.length) {
-      const { rec } = runChecks(root, dir, pr.id, config, given);
-      for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r.cmd, r.cached, r.seconds)}  \`${r.cmd}\``);
+      const { rec } = runChecks(root, dir, pr.id, config, given, firsts);
+      for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r)}  \`${r.cmd}\``);
       if (!rec.ok) process.exitCode = 1;
     } else print(`checks: none configured${config.check.none ? ` (${config.check.none})` : ''}`);
     if (asks.some((x) => x.verify?.cmd)) {
-      const v = runVerify(root, dir, pr.id, asks);
-      if (v.down) {
-        print(`verify: ${doctorAdvice(v.recipe)}`);
+      const v = runVerify(root, dir, pr.id, asks, { build });
+      if (v.buildFailed) {
+        print(`verify: ${buildProblem(v.build)}`);
+        process.exitCode = 1;
+      } else if (v.down) {
+        print(`verify: ${doctorAdvice(v.recipe, { built: !!v.build })}`);
         process.exitCode = 1;
       } else for (const r of v.results) {
         print(`${r.ask} verify: exit ${r.exit} (${r.seconds}s)  \`${r.cmd}\``);
@@ -581,18 +647,23 @@ const COMMANDS = {
       return print(`red-first skipped for ${pr.id}: ${rec.why}. A test file added later must still be shown red`);
     }
     const a = parseArgs(argv);
-    if (!a.rest?.length) fail('grd redfirst --expect "<msg>" [--tests a,b] -- <test command>, or grd redfirst skip --why "..."');
+    if (!a.rest?.length) fail('grd redfirst --expect "<msg>" [--tests a,b] [--stub <commit>] -- <test command>, or grd redfirst skip --why "..."');
     const { dir } = currentFeature(root);
     const { pr, base } = prContext(root, dir);
     const { rec, baseOut, headOut } = runRedFirst(root, dir, {
       pr: pr.id, base, cmd: joinCommand(a.rest), expect: a.flags.expect,
       tests: a.flags.tests ? a.flags.tests.split(',').map((s) => toRepoPath(root, s.trim())) : null, depDirs: readConfig(root).depDirs,
+      stub: a.flags.stub,
     });
-    print(`base ${short(rec.base)}: exit ${rec.baseExit}, message ${rec.baseMatched ? 'found' : 'NOT found'}`);
+    const skeleton = rec.stub ? ` with the skeleton ${short(rec.stub)} (${rec.stubFiles.length} file${rec.stubFiles.length === 1 ? '' : 's'})` : '';
+    print(`base ${short(rec.base)}${skeleton}: exit ${rec.baseExit}, message ${rec.baseMatched ? 'found' : 'NOT found'}`);
     print(`head ${short(rec.sha)}: exit ${rec.headExit}`);
     if (!rec.ok) {
       if (rec.baseExit === 0) print('the new tests pass without the change: they do not test it');
-      else if (!rec.baseMatched) print(`the tests fail on the base, but not with "${rec.expect}". Last base lines:\n${baseOut.split('\n').slice(-20).join('\n')}`);
+      else if (!rec.baseMatched) {
+        print(`the tests fail on the base, but not with "${rec.expect}". Last base lines:\n${baseOut.split('\n').slice(-20).join('\n')}`);
+        if (!rec.stub) print('a missing module or a compile error is not a red: when the new code cannot compile at the base, commit the tests with a skeleton (the new API with naive bodies) and pass --stub <that commit>');
+      }
       if (rec.headExit !== 0) print(`the tests fail on HEAD. Last lines:\n${headOut.split('\n').slice(-20).join('\n')}`);
       process.exitCode = 1;
     } else print('red first: ok');
@@ -660,7 +731,7 @@ const COMMANDS = {
     const { pr } = prContext(root, dir);
     const { rec, results } = runChecks(root, dir, pr.id, readConfig(root));
     for (const r of results) {
-      print(`${r.kind}: \`${r.cmd}\` exit ${r.exit} (${r.seconds}s)`);
+      print(`${r.kind}: \`${r.cmd}\` exit ${r.exit} (${r.credited ? creditNote(r.credited) : `${r.seconds}s`})`);
       if (r.exit !== 0) print(r.tail);
     }
     print(`${rec.ok ? 'checks ok' : 'checks FAILED'} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
@@ -811,14 +882,20 @@ const COMMANDS = {
       for (const m of manual) manualVerify(dir, pr.id, m);
       if (!asks.some((x) => x.verify?.cmd)) return print(manual.length ? `only manual checks: ${manual.map((m) => m.id).join(', ')} wait for the owner (\`grd open\`)` : `${pr.id}: no ask has a Verify line`);
       const v = runVerify(root, dir, pr.id, asks);
-      if (v.down) fail(doctorAdvice(v.recipe));
+      if (v.buildFailed) fail(buildProblem(v.build));
+      if (v.build) print(`build: ok at ${short(v.build.sha)} (${v.build.seconds}s)  \`${v.build.cmd}\`${v.build.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
+      if (v.down) fail(doctorAdvice(v.recipe, { built: !!v.build }));
       print(`doctor: ok at ${short(v.doctor.sha)}${v.doctor.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);
       for (const r of v.results) print(`${r.ask}: exit ${r.exit} (${r.seconds}s)  \`${r.cmd}\`${r.exit ? `  see ${path.join(dir, r.log)}` : ''}`);
       if (manual.length) print(`waiting on the owner: ${manual.map((m) => `${m.id} (${m.verify.manual})`).join('; ')}`);
       if (v.results.some((r) => r.exit !== 0)) process.exitCode = 1;
     },
-    init(root) {
-      print(`wrote ${initRecipe(root)}: fill in launch and doctor at least, then commit it. Every worktree and teammate starts the app the same way`);
+    init(root, argv) {
+      const a = parseArgs(argv);
+      const kind = a.flags.kind === undefined ? 'app' : a.flags.kind;
+      const file = initRecipe(root, kind);
+      if (kind === 'library') print(`wrote ${file}: fill in launch (the build command) and doctor (a check that the artifact exists), then commit it. Each Verify is a script that loads the built artifact through the host its users use`);
+      else print(`wrote ${file}: fill in launch and doctor at least, then commit it. Every worktree and teammate starts the app the same way`);
     },
     doctor(root) {
       const { dir } = currentFeature(root);
