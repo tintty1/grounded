@@ -144,6 +144,8 @@ Settings
     builder.model    the model writing the code; a round reviewed only by it does not count
     prove.jobs       how many commands grd prove runs at once, default 1
     redfirst.required  default true
+    redfirst.code    paths or globs under a tests folder that are the code under test (a repo's own check scripts):
+                     red-first keeps them at the base's version and never asks for them to be shown red
     check.unit       the unit test command, like "npm test" or "pytest tests/unit" (not the full suite)
     check.lint       the lint command, optional
     check.typecheck  the typecheck command, optional

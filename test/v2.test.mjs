@@ -761,3 +761,24 @@ test('install.sh --hooks then --uninstall gives back the user\'s settings, empty
   assert.deepEqual(JSON.parse(fs.readFileSync(`${settings}.bak-grounded`, 'utf8')), original, 'the backup is the first original');
   assert.deepEqual(install('--uninstall'), original);
 });
+
+test('redfirst.code: a script under a tests folder that is the checked code, not a test, stays at its base version', () => {
+  const { grd, write, run } = repo();
+  write('tests/rule.mjs', 'export const allowed = (n) => n >= 0;\n');
+  write('tests/rule.test.mjs', "import { allowed } from './rule.mjs';\nif (!allowed(0)) { console.log('ZERO_REFUSED'); process.exit(1); }\n");
+  run('git add -A && git commit -qm base');
+  grd(['init', 'rule', '--light']);
+  fs.writeFileSync(grd(['plan', 'path']).trim(), plan({ asks: '- A1: negative numbers are refused\n  Proof: `node tests/rule.test.mjs`', prs: '- PR1: refuse negatives\n  Asks: A1\n  Files: tests/' }));
+  run('git checkout -qb rule');
+  grd(['pr', 'start', 'PR1']);
+  write('tests/rule.mjs', 'export const allowed = (n) => n > 0 || n === 0;\nexport const refusesNegative = () => !allowed(-1);\n');
+  write('tests/rule.test.mjs', "import * as r from './rule.mjs';\nif (!r.refusesNegative?.()) { console.log('NEGATIVE_ALLOWED'); process.exit(1); }\n");
+  run('git add -A && git commit -qm rule');
+  // Without the setting the checked code counts as a test, is copied to the base, and the red cannot be shown.
+  assert.match(grd(['redfirst', '--expect', 'NEGATIVE_ALLOWED', '--', 'node tests/rule.test.mjs'], { ok: false }), /pass without the change/);
+  grd(['config', 'set', 'redfirst.code', 'tests/rule.mjs,tests/other/*.py']);
+  const out = grd(['redfirst', '--expect', 'NEGATIVE_ALLOWED', '--', 'node tests/rule.test.mjs']);
+  assert.match(out, /message found/);
+  assert.match(out, /red first: ok/);
+  assert.doesNotMatch(grd(['finish'], { ok: false }), /never shown red: [^\n]*tests\/rule\.mjs/);
+});
