@@ -782,3 +782,23 @@ test('redfirst.code: a script under a tests folder that is the checked code, not
   assert.match(out, /red first: ok/);
   assert.doesNotMatch(grd(['finish'], { ok: false }), /never shown red: [^\n]*tests\/rule\.mjs/);
 });
+
+test('a branch a feature records as one of its PRs belongs to that feature, whatever grd init switched to last', () => {
+  const { grd, write, run } = repo();
+  write('src/split.mjs', 'export const split = () => [1];\n');
+  run('git add -A && git commit -qm base');
+  grd(['init', 'alpha', '--light']);
+  fs.writeFileSync(grd(['plan', 'path']).trim(), plan());
+  run('git checkout -qb alpha/pr1');
+  grd(['pr', 'start', 'PR1']);
+  run('git checkout -q main');
+  grd(['init', 'beta', '--light']);
+  fs.writeFileSync(grd(['plan', 'path']).trim(), plan({ goal: 'Split a tip so no cent is lost.' }));
+  // On alpha's PR branch, grd works on alpha even though beta was started last.
+  run('git checkout -q alpha/pr1');
+  assert.match(grd(['status']), /alpha/);
+  assert.doesNotMatch(grd(['status']), /feature beta/);
+  // A branch no feature records follows the last grd init.
+  run('git checkout -qb loose');
+  assert.match(grd(['plan', 'path']), /features\/beta\/plan\.md/);
+});
