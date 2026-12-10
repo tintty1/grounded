@@ -464,6 +464,70 @@ test('a PR can replace an ask\'s proof and carry a note that is not part of its 
   assert.match(evidence, /\| A1 \| the split exists \| `test -f src\/split\.mjs` \| pass at/);
 });
 
+test('one command named by several items runs once at a commit: the others are credited from that run, pass or fail', () => {
+  const { dir, grd, write, run } = repo();
+  // The command counts its runs in .git (outside the tree) and fails while src/state says bad.
+  write('scripts/all.mjs', "import fs from 'node:fs';\nfs.appendFileSync('.git/all-runs', 'x');\nconsole.log('ALL RAN');\nprocess.exit(fs.readFileSync('src/state', 'utf8').trim() === 'good' ? 0 : 1);\n");
+  write('src/state', 'bad\n');
+  run('git add -A && git commit -qm base');
+  grd(['init', 'split-bill', '--light']);
+  fs.writeFileSync(
+    grd(['plan', 'path']).trim(),
+    plan({ asks: '- A1: the state is good\n  Proof: `node scripts/all.mjs`\n- A2: the whole suite passes\n  Proof: `node scripts/all.mjs`', prs: '- PR1: split\n  Asks: A1, A2\n  Files: src/, scripts/' }),
+  );
+  grd(['config', 'set', 'redfirst.required', 'false']);
+  grd(['config', 'set', 'check.unit', 'node scripts/all.mjs ']);
+  grd(['config', 'set', 'review.command', 'cat > /dev/null; echo NO FINDINGS']);
+  run('git checkout -qb work');
+  grd(['pr', 'start', 'PR1']);
+  write('src/note', 'n\n');
+  run('git add -A && git commit -qm work');
+  const runs = () => (fs.existsSync(path.join(dir, '.git/all-runs')) ? fs.readFileSync(path.join(dir, '.git/all-runs'), 'utf8').length : 0);
+  const F = path.join(dir, '.grounded/features/split-bill');
+  const credit = 'same command as A1: credited from that run';
+
+  // A failed run is credited as failed.
+  const failed = grd(['prove'], { ok: false });
+  assert.equal(runs(), 1, 'the command ran once');
+  assert.match(failed, /A1: exit 1 \(\d+s\)/);
+  assert.match(failed, new RegExp(`A2: exit 1 \\(${credit}\\)`));
+  assert.match(failed, new RegExp(`unit: exit 1 \\(${credit}\\)`));
+  const a2 = JSON.parse(fs.readFileSync(path.join(F, 'evidence/PR1/A2.json'), 'utf8'));
+  assert.equal(a2.credited, 'A1');
+  assert.equal(a2.exit, 1);
+  assert.match(fs.readFileSync(path.join(F, 'evidence/PR1/A2.log'), 'utf8'), new RegExp(`# ${credit}`));
+  const check = JSON.parse(fs.readFileSync(path.join(F, 'check/PR1.json'), 'utf8'));
+  assert.equal(check.results[0].credited, 'A1');
+  assert.equal(check.results[0].exit, 1);
+  assert.match(fs.readFileSync(path.join(F, check.results[0].log), 'utf8'), new RegExp(`# ${credit}`));
+
+  // grd check on its own: two checks with the same command run it once, and a proof recorded at this clean commit
+  // with that command credits them.
+  write('src/state', 'good\n');
+  run('git commit -qam good');
+  grd(['config', 'set', 'check.lint', 'node scripts/all.mjs']);
+  grd(['evidence', 'A1']);
+  const before = runs();
+  const checked = grd(['check']);
+  assert.equal(runs(), before, 'grd check ran nothing new');
+  assert.match(checked, /checks ok/);
+  const both = JSON.parse(fs.readFileSync(path.join(F, 'check/PR1.json'), 'utf8'));
+  assert.deepEqual(both.results.map((r) => r.credited), ['A1', 'A1']);
+
+  // The PR body and the evidence say which items were credited.
+  write('src/note', 'n2\n');
+  run('git commit -qam again');
+  grd(['prove']);
+  grd(['review', 'prompt']);
+  grd(['review', 'run']);
+  const out = grd(['finish']);
+  assert.match(out, /- Asks: A1, A2 proven at [0-9a-f]{8} \(A2 credited from A1's run of the same command\)/);
+  assert.match(out, /- Checks: unit pass \(credited from A1's run\), lint pass \(credited from A1's run\) at [0-9a-f]{8}/);
+  const evidence = fs.readFileSync(out.match(/Evidence saved: (\S+)/)[1], 'utf8');
+  assert.match(evidence, /\| A2 \| the whole suite passes \| `node scripts\/all\.mjs` \| pass at [0-9a-f]{8}, same command as A1: credited from that run \|/);
+  assert.match(evidence, /\| unit \| `node scripts\/all\.mjs` \| pass at [0-9a-f]{8}, same command as A1: credited from that run \|/);
+});
+
 test('a proof counts as seen failing when it fails on the base with the PR\'s tests', () => {
   const { grd, write, run } = repo();
   write('src/split.mjs', 'export const split = (t, n) => Array(n).fill(Math.floor(t / n));\n');

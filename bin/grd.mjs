@@ -5,7 +5,7 @@ import path from 'node:path';
 import { checkProblem, configuredChecks, runChecks } from '../lib/check.mjs';
 import { addDecision, calibration, dueGuesses, gradeDecision, marker, readDecisions } from '../lib/decide.mjs';
 import { ackDep, depsState, verifyDeps } from '../lib/deps.mjs';
-import { cachedRun, lastRecordedCommit, readEvidence, runEvidence, runKnockout, runProofRed, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
+import { cachedRun, creditNote, lastRecordedCommit, readEvidence, runEvidence, runKnockout, runProofRed, runRedFirst, saveRun, skipRedFirst } from '../lib/evidence.mjs';
 import { addBlock, awayState, openBlocks, parseTime, readBlocks, resolveBlock, setAway, setHere } from '../lib/away.mjs';
 import { hooksInstalled, preAskHook, stopHook } from '../lib/hooks.mjs';
 import { teammatePrompt } from '../lib/prreview.mjs';
@@ -589,8 +589,12 @@ const COMMANDS = {
       }
     }
     const checks = configuredChecks(config);
-    // Each distinct command runs once, at most prove.jobs at a time; a pass at this commit is reused.
-    const cmds = [...new Set([...asks.map((x) => x.proof), ...checks.map((c) => c.cmd)])];
+    // Each distinct command (exact string, trimmed) runs once, at most prove.jobs at a time; a pass at this commit is
+    // reused. The first item that names a command owns the run; every other item naming it is credited from that run.
+    const key = (cmd) => cmd.trim();
+    const firsts = new Map();
+    for (const [item, cmd] of [...asks.map((x) => [x.id, x.proof]), ...checks.map((c) => [c.kind, c.cmd])]) if (!firsts.has(key(cmd))) firsts.set(key(cmd), item);
+    const cmds = [...firsts.keys()];
     const started = Date.now();
     const results = await limit(Number(config.prove.jobs) || 1, cmds.map((cmd) => async () => {
       const hit = cachedRun(root, dir, sha, cmd);
@@ -603,16 +607,16 @@ const COMMANDS = {
     }));
     const given = new Map(results);
     const wrote = dirtyFiles(root);
-    const shown = new Set();
-    const how = (cmd, cached, seconds) => (shown.has(cmd) ? ' (same run as above)' : (shown.add(cmd), cached ? ' (reused: passed at this commit before)' : ` (${seconds}s)`));
+    const how = (rec) => (rec.credited ? ` (${creditNote(rec.credited)})` : rec.cached ? ' (reused: passed at this commit before)' : ` (${rec.seconds}s)`);
     for (const x of asks) {
-      const { rec } = runEvidence(root, dir, pr.id, x.id, x.proof, { given: given.get(x.proof), wroteAfter: wrote });
-      print(`${x.id}: exit ${rec.exit}${how(x.proof, rec.cached, rec.seconds)}  \`${x.proof}\``);
+      const first = firsts.get(key(x.proof));
+      const { rec } = runEvidence(root, dir, pr.id, x.id, x.proof, { given: given.get(key(x.proof)), wroteAfter: wrote, credited: first !== x.id ? first : null });
+      print(`${x.id}: exit ${rec.exit}${how(rec)}  \`${x.proof}\``);
       if (rec.exit !== 0) process.exitCode = 1;
     }
     if (checks.length) {
-      const { rec } = runChecks(root, dir, pr.id, config, given);
-      for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r.cmd, r.cached, r.seconds)}  \`${r.cmd}\``);
+      const { rec } = runChecks(root, dir, pr.id, config, given, firsts);
+      for (const r of rec.results) print(`${r.kind}: exit ${r.exit}${how(r)}  \`${r.cmd}\``);
       if (!rec.ok) process.exitCode = 1;
     } else print(`checks: none configured${config.check.none ? ` (${config.check.none})` : ''}`);
     if (asks.some((x) => x.verify?.cmd)) {
@@ -725,7 +729,7 @@ const COMMANDS = {
     const { pr } = prContext(root, dir);
     const { rec, results } = runChecks(root, dir, pr.id, readConfig(root));
     for (const r of results) {
-      print(`${r.kind}: \`${r.cmd}\` exit ${r.exit} (${r.seconds}s)`);
+      print(`${r.kind}: \`${r.cmd}\` exit ${r.exit} (${r.credited ? creditNote(r.credited) : `${r.seconds}s`})`);
       if (r.exit !== 0) print(r.tail);
     }
     print(`${rec.ok ? 'checks ok' : 'checks FAILED'} at ${short(rec.sha)}${rec.dirty ? ' (uncommitted: commit and run again before finish)' : ''}`);

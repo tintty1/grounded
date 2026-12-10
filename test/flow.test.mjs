@@ -164,7 +164,7 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(after, /check: stale \(code changed/);
   assert.doesNotMatch(after, /red-first/);
   // One command runs once: the proof and check.unit are both `node --test`. A second prove reuses the pass.
-  assert.match(grd(dir, ['prove']), /A1: exit 0 \(\d+s\)[\s\S]*unit: exit 0 \(same run as above\)[\s\S]*1 command\(s\) at [0-9a-f]{8}[^\n]*: all passed/);
+  assert.match(grd(dir, ['prove']), /A1: exit 0 \(\d+s\)[\s\S]*unit: exit 0 \(same command as A1: credited from that run\)[\s\S]*1 command\(s\) at [0-9a-f]{8}[^\n]*: all passed/);
   assert.match(grd(dir, ['prove']), /A1: exit 0 \(reused: passed at this commit before\)/);
   assert.match(grd(dir, ['evidence', 'A1']), /A1: exit 0 at [0-9a-f]{8} \(reused: it passed at this commit before\)/);
   fs.writeFileSync(reply, 'NO FINDINGS\n');
@@ -179,12 +179,12 @@ test('a PR goes from plan to PR body, and every gate refuses on the way', () => 
   assert.match(done, /## Guesses for reviewers[\s\S]*- D1: Round down and give the remainder to the first people \(costly to undo; tripwire: a warning log in split\(\) when callers sum shares themselves\)/);
   assert.match(done, /2 round\(s\) by command `cat > \/dev\/null; cat [^`]+`: 1 flagged, 0 fixed, 0 rejected with evidence, 1 deferred\. Stopped because the last round found nothing\./);
   assert.match(done, /Plan pre-mortem: 1 round\(s\), 0 changed the plan \(model model-b\)\./);
-  assert.match(done, /- Checks: unit pass at [0-9a-f]{8}/);
+  assert.match(done, /- Checks: unit pass \(credited from A1's run\) at [0-9a-f]{8}/);
   assert.match(done, /- Secret scan: no hits/);
   assert.match(done, /- Red first: `node --test` failed on the base with `LOST_CENTS` and passes at [0-9a-f]{8}/);
   assert.match(done, /Evidence, decisions, deferred findings and logs: `pr-evidence-PR1\.md` \(posted as a PR comment\)\./);
   assert.doesNotMatch(done, /Light mode/);
-  assert.match(evidence, /### Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8} \|/);
+  assert.match(evidence, /### Checks\n\n\| Check \| Command \| Result \|\n\|---\|---\|---\|\n\| unit \| `node --test` \| pass at [0-9a-f]{8}, same command as A1: credited from that run \|/);
   assert.match(evidence, /Reviewed by: round 1 \(full\) command `cat > \/dev\/null; cat [^`]+`; round 2 \(fix\) command/);
   assert.match(evidence, /- round 1 F1 \[medium\]: split\(1, 0\) divides by zero \(callers never pass 0 today/);
   assert.match(grd(dir, ['status']), /check \(unit, lint, typecheck\): ok/);
